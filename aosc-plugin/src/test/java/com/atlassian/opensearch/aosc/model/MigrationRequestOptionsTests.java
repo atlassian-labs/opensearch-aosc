@@ -9,6 +9,7 @@ package com.atlassian.opensearch.aosc.model;
 
 import com.atlassian.opensearch.aosc.AoscSettings;
 import com.atlassian.opensearch.aosc.AoscTestUtil;
+import com.atlassian.opensearch.aosc.model.phase.CoordinatorPhase;
 
 import org.opensearch.action.ActionRequestValidationException;
 import org.opensearch.common.io.stream.BytesStreamOutput;
@@ -24,6 +25,7 @@ import org.opensearch.test.OpenSearchTestCase;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 
 public class MigrationRequestOptionsTests extends OpenSearchTestCase {
@@ -348,5 +350,113 @@ public class MigrationRequestOptionsTests extends OpenSearchTestCase {
         MigrationRequestOptions defaults = MigrationRequestOptions.defaultOptions(clusterSettings);
         assertEquals(Boolean.TRUE, defaults.getRemoveSourceWriteBlockOnSuccess());
         assertTrue(defaults.shouldRemoveSourceWriteBlockOnSuccess());
+    }
+
+    // ---- wait_for_signals ----
+
+    private static SignalWait signalWait(String signal, String before, Integer timeoutSeconds) {
+        return SignalWait.builder().signal(signal).before(before).timeoutSeconds(timeoutSeconds).build();
+    }
+
+    public void testWaitForSignalsRoundtripWriteable() throws IOException {
+        MigrationRequestOptions original = new MigrationRequestOptions().setWaitForSignals(
+            List.of(signalWait("approve-cutover", "CUTTING_OVER", null), signalWait("verified", "COMPLETING", 600))
+        );
+        BytesStreamOutput out = new BytesStreamOutput();
+        original.writeTo(out);
+        MigrationRequestOptions rt = new MigrationRequestOptions(out.bytes().streamInput());
+        assertEquals(original.getWaitForSignals(), rt.getWaitForSignals());
+        assertEquals(CoordinatorPhase.COMPLETING, rt.getWaitForSignals().get(1).beforePhase());
+    }
+
+    public void testWaitForSignalsXContentRoundtrip() throws IOException {
+        String json = "{\"wait_for_signals\":[{\"signal\":\"approve-cutover\",\"before\":\"CUTTING_OVER\",\"timeout_seconds\":3600}]}";
+        XContentParser parser = JsonXContent.jsonXContent.createParser(
+            xContentRegistry(),
+            DeprecationHandler.THROW_UNSUPPORTED_OPERATION,
+            json
+        );
+        parser.nextToken();
+        MigrationRequestOptions parsed = MigrationRequestOptions.fromXContent(parser);
+        assertEquals(List.of(signalWait("approve-cutover", "CUTTING_OVER", 3600)), parsed.getWaitForSignals());
+        assertNull(parsed.validate());
+
+        XContentBuilder builder = XContentFactory.jsonBuilder();
+        parsed.toXContent(builder, ToXContent.EMPTY_PARAMS);
+        assertEquals(json, builder.toString());
+    }
+
+    public void testWaitForSignalsOmittedWhenNull() throws IOException {
+        XContentBuilder builder = XContentFactory.jsonBuilder();
+        new MigrationRequestOptions().toXContent(builder, ToXContent.EMPTY_PARAMS);
+        assertFalse(builder.toString().contains("wait_for_signals"));
+    }
+
+    public void testMergeWithWaitForSignals() {
+        List<SignalWait> waits = List.of(signalWait("approve-cutover", "CUTTING_OVER", null));
+        MigrationRequestOptions base = new MigrationRequestOptions();
+        assertEquals(waits, base.mergeWith(new MigrationRequestOptions().setWaitForSignals(waits)).getWaitForSignals());
+        assertNull(base.mergeWith(new MigrationRequestOptions()).getWaitForSignals());
+        assertNull(base.mergeWith(null).getWaitForSignals());
+        assertEquals(List.of(), base.mergeWith(null).signalWaits());
+    }
+
+    public void testValidateAcceptsUnboundedWaitBeforeCuttingOver() {
+        assertNull(new MigrationRequestOptions().setWaitForSignals(List.of(signalWait("approve", "CUTTING_OVER", null))).validate());
+    }
+
+    public void testValidateRejectsUnsupportedBeforePhase() {
+        for (String before : new String[] { "ACTIVE", "INITIALIZING", "COMPLETED", "NOT_A_PHASE", null }) {
+            ActionRequestValidationException ex = new MigrationRequestOptions().setWaitForSignals(
+                List.of(signalWait("approve", before, 60))
+            ).validate();
+            assertNotNull("before=" + before + " should be rejected", ex);
+            assertTrue(ex.getMessage(), ex.getMessage().contains("wait_for_signals.before must be one of"));
+        }
+    }
+
+    public void testValidateRejectsBadSignalNames() {
+        for (String name : new String[] { null, "", "has space", "dotted.name", "slash/name", "x".repeat(65) }) {
+            ActionRequestValidationException ex = new MigrationRequestOptions().setWaitForSignals(
+                List.of(signalWait(name, "CUTTING_OVER", null))
+            ).validate();
+            assertNotNull("signal=" + name + " should be rejected", ex);
+            assertTrue(ex.getMessage(), ex.getMessage().contains("wait_for_signals.signal must match"));
+        }
+    }
+
+    public void testValidateRejectsDuplicateSignalNames() {
+        ActionRequestValidationException ex = new MigrationRequestOptions().setWaitForSignals(
+            List.of(signalWait("approve", "CUTTING_OVER", null), signalWait("approve", "COMPLETING", 60))
+        ).validate();
+        assertNotNull(ex);
+        assertTrue(ex.getMessage(), ex.getMessage().contains("declared more than once"));
+    }
+
+    public void testValidateRejectsNonPositiveTimeout() {
+        ActionRequestValidationException ex = new MigrationRequestOptions().setWaitForSignals(
+            List.of(signalWait("approve", "CUTTING_OVER", 0))
+        ).validate();
+        assertNotNull(ex);
+        assertTrue(ex.getMessage(), ex.getMessage().contains("timeout_seconds must be > 0"));
+    }
+
+    public void testValidateRequiresBoundedTimeoutBeforeCompleting() {
+        ActionRequestValidationException missing = new MigrationRequestOptions().setWaitForSignals(
+            List.of(signalWait("verified", "COMPLETING", null))
+        ).validate();
+        assertNotNull(missing);
+        assertTrue(missing.getMessage(), missing.getMessage().contains("required before COMPLETING"));
+
+        ActionRequestValidationException tooLong = new MigrationRequestOptions().setWaitForSignals(
+            List.of(signalWait("verified", "COMPLETING", SignalWait.MAX_WRITE_BLOCKED_TIMEOUT_SECONDS + 1))
+        ).validate();
+        assertNotNull(tooLong);
+
+        assertNull(
+            new MigrationRequestOptions().setWaitForSignals(
+                List.of(signalWait("verified", "COMPLETING", SignalWait.MAX_WRITE_BLOCKED_TIMEOUT_SECONDS))
+            ).validate()
+        );
     }
 }

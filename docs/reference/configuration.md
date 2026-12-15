@@ -107,6 +107,7 @@ Pass these in the start request under `options`:
 | `transient_target_settings` | cluster default | keys must start with `index.` |
 | `target_ready_timeout_seconds` | cluster default | positive enough to satisfy cluster setting range |
 | `remove_source_write_block_on_success` | cluster default, currently `false` | boolean |
+| `wait_for_signals` | unset | list of `{signal, before, timeout_seconds}`; `signal` matches `[A-Za-z0-9_-]{1,64}` and is unique; `before` is `CUTTING_OVER` or `COMPLETING`; `timeout_seconds` `>0`, and required and `<=3600` before `COMPLETING`. See [Wait for External Signals](../how-to/wait-for-external-signals.md) |
 
 ## Opinionated Configuration Sets
 

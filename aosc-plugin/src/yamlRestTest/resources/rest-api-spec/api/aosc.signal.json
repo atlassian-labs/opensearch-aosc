@@ -1,0 +1,28 @@
+{
+  "aosc.signal": {
+    "documentation": {
+      "url": "https://github.com/atlassian-labs/opensearch-aosc",
+      "description": "Deliver an external signal to an active AOSC migration"
+    },
+    "stability": "experimental",
+    "url": {
+      "paths": [
+        {
+          "path": "/_plugins/_aosc/{index}/_signal/{signal}",
+          "methods": ["POST"],
+          "parts": {
+            "index": {
+              "type": "string",
+              "description": "The source index of the migration to signal"
+            },
+            "signal": {
+              "type": "string",
+              "description": "Name of a signal declared in the migration's wait_for_signals option"
+            }
+          }
+        }
+      ]
+    },
+    "body": null
+  }
+}

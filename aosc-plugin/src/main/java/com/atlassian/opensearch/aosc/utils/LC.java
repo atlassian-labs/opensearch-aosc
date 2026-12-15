@@ -32,6 +32,10 @@ public final class LC {
     // ---- Event type ----
     public static final String EVENT = "event";
 
+    // ---- External signals ----
+    public static final String SIGNAL = "signal";
+    public static final String BEFORE_PHASE = "beforePhase";
+
     // ---- Adaptive write controller ----
     public static final String W = "W";
     public static final String OLD_W = "oldW";

@@ -42,6 +42,17 @@ POST /_plugins/_aosc/{index}/_start
 | `target_ready_timeout_seconds` | cluster default, currently `14400` | Target readiness timeout. |
 | `remove_source_write_block_on_success` | cluster default, currently `false` | Remove the source write block after successful cutover. |
 | `transient_target_settings` | cluster default | Target settings applied during migration and restored later. |
+| `wait_for_signals` | unset | External signals the migration must receive before entering specific phases. See below. |
+
+`wait_for_signals` entries:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `signal` | Yes | Signal name. Must match `[A-Za-z0-9_-]{1,64}` and be unique within the migration. |
+| `before` | Yes | Coordinator phase the migration must not enter until the signal arrives. `CUTTING_OVER` or `COMPLETING`. |
+| `timeout_seconds` | For `COMPLETING` | Fail the migration if the signal has not arrived this long after the hold began. Optional before `CUTTING_OVER`. Required before `COMPLETING`, where it cannot exceed `3600` because the source is write-blocked while holding. |
+
+See [Wait for External Signals](../how-to/wait-for-external-signals.md).
 
 ### Example
 
@@ -165,6 +176,30 @@ Common top-level fields:
 | `cutover_context` | Document-count validation and alias-swap details once cutover reaches completion. |
 | `transition_history` | Coordinator phase transition history when present. Per-shard transition history is stored under each shard. |
 | `error_message` | Top-level error on failure. |
+| `waiting_for` | External signals the migration is currently holding on. Each entry has `signal`, `before`, `waiting_since_millis`, and, for bounded waits, `deadline_millis`. Absent when the migration is not holding. |
+
+## Signal Migration
+
+```text
+POST /_plugins/_aosc/{index}/_signal/{signal}
+```
+
+Delivers an external signal declared in the migration's `wait_for_signals` option. `{index}` is the source index.
+
+Response:
+
+```json
+{
+  "accepted": true,
+  "signal": "approve-cutover",
+  "already_received": false,
+  "phase": "PREPARING_TARGET"
+}
+```
+
+The signal is written to cluster state before the response is sent. It can be delivered before the migration reaches the hold, and delivering it more than once is harmless (`already_received` is `true` on repeats). Releasing the hold is asynchronous; poll status to observe the next phase.
+
+The request is rejected when there is no active migration for the index, when the migration does not declare the signal, or when the migration is in `CANCELLING`, `FAILING`, or a terminal phase.
 
 ## Cancel Migration
 

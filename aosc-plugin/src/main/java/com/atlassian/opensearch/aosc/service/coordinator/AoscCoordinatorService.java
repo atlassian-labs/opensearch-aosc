@@ -9,6 +9,8 @@ package com.atlassian.opensearch.aosc.service.coordinator;
 
 import com.atlassian.opensearch.aosc.action.cancel.CancelMigrationResponse;
 import com.atlassian.opensearch.aosc.action.cancel.CancelMigrationResult;
+import com.atlassian.opensearch.aosc.action.signal.SignalMigrationResponse;
+import com.atlassian.opensearch.aosc.action.signal.SignalMigrationResult;
 import com.atlassian.opensearch.aosc.action.start.StartMigrationRequest;
 import com.atlassian.opensearch.aosc.action.start.StartMigrationResponse;
 import com.atlassian.opensearch.aosc.action.start.StartMigrationResult;
@@ -326,6 +328,47 @@ public class AoscCoordinatorService implements ClusterStateApplier, Closeable {
         return CompletableFuture.completedFuture(
             new CancelMigrationResponse(CancelMigrationResult.builder().accepted(true).phase(coordinator.phase()).build())
         );
+    }
+
+    /**
+     * Deliver an external signal to the active migration of a source index. The signal must be
+     * declared in the migration's {@code wait_for_signals} option.
+     *
+     * <p>Only works on the cluster manager node where {@code activeMigrations} is populated.
+     * The transport action ensures routing to the cluster manager.
+     *
+     * @return a future that completes once the receipt has been written to cluster state
+     */
+    public CompletableFuture<SignalMigrationResponse> signalMigration(String sourceIndex, String signal) {
+        MigrationCoordinator coordinator = null;
+        for (MigrationCoordinator candidate : activeMigrations.values()) {
+            if (candidate.sourceIndex().equals(sourceIndex)) {
+                coordinator = candidate;
+                break;
+            }
+        }
+        if (coordinator == null) {
+            return CompletableFuture.failedFuture(
+                new IllegalStateException("No active migration found for source index: [" + sourceIndex + "]")
+            );
+        }
+
+        MigrationCoordinator target = coordinator;
+        try {
+            return target.acceptSignal(signal)
+                .thenApply(
+                    alreadyReceived -> new SignalMigrationResponse(
+                        SignalMigrationResult.builder()
+                            .accepted(true)
+                            .signal(signal)
+                            .alreadyReceived(alreadyReceived)
+                            .phase(target.phase())
+                            .build()
+                    )
+                );
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     // --- Helper methods ---

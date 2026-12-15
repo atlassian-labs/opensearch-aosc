@@ -55,6 +55,7 @@ On large shard counts, the full `_status` response can be several MB because eve
 | `shard_routing_mode` | Routing strategy selected for the migration. |
 | `cutover_context.*` | Document-count validation and alias-swap timing after completion starts. |
 | `error_message` | Coordinator-level failure message when present. |
+| `waiting_for` | External signals the migration is holding on, with the hold start and deadline. Present only while holding. |
 | `shards.*.phase` | Per-shard worker phase. |
 | `shards.*.error` | Shard-level failure message when present. |
 | `shards.*.last_replayed_seq_no` and `shards.*.target_seq_no` | Replay checkpoint and target sequence number. |

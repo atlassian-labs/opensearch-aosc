@@ -50,6 +50,8 @@ Useful inputs:
 
 During cutover AOSC blocks source writes, replays final operations, validates document counts, swaps the alias, and optionally removes the source write block. Successful production cutovers have been observed where the application-visible write interruption was about 2 seconds to 30 seconds, including a 50 TB index at about 30 seconds. This is an observation, not an upper bound; validation, alias update, cluster-manager responsiveness, shard count, cluster health, and write load can make specific runs shorter or longer. Measure it in staging or a representative environment before relying on a specific window.
 
+To control when cutover starts, for example to keep it inside a maintenance window or behind an approval, declare a wait with `wait_for_signals`. The migration then backfills and stays converged, and begins cutover only when signalled. See [Wait for External Signals](wait-for-external-signals.md).
+
 ## Rollback Planning
 
 Before alias swap, cancellation leaves the alias on the source and the target remains available for inspection or deletion.

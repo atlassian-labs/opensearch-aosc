@@ -125,6 +125,19 @@ Shard:
 PENDING -> ACQUIRING_LEASE -> BACKFILLING -> REPLAYING -> CONVERGING -> CONVERGED -> CATCHING_UP -> COMPLETING -> COMPLETED
 ```
 
+## External Signal Holds
+
+A migration started with `wait_for_signals` holds at the end of the phase that precedes the declared `before` phase until every signal for that phase has been delivered. Holding does not add a phase or a transition:
+
+| `before` | Phase reported while holding | Shard phase while holding |
+|----------|------------------------------|---------------------------|
+| `CUTTING_OVER` | `PREPARING_TARGET` | `CONVERGED`, still replaying |
+| `COMPLETING` | `CATCHING_UP` | `COMPLETED` |
+
+The status response lists the outstanding signals in `waiting_for`. A hold ends when the signals arrive (the normal transition follows), when a signal times out or a shard fails (`FAILING`), or when the migration is cancelled (`CANCELLING`). Received signals and hold start times are kept in the migration's cluster-state metadata, so a hold resumes with the same outstanding signals after cluster-manager failover, and with the same deadlines once the hold start has been written. The new cluster manager re-runs the holding phase's handler first.
+
+See [Wait for External Signals](../how-to/wait-for-external-signals.md).
+
 ## Storage and Status Reads
 
 - Active migration status is served from the coordinator cache when available.
@@ -140,8 +153,8 @@ PENDING -> ACQUIRING_LEASE -> BACKFILLING -> REPLAYING -> CONVERGING -> CONVERGE
 | `ACQUIRING_LEASE` | Source primary health and retention lease errors. |
 | `BACKFILLING` | Target indexing pressure, bulk rejections, batch size, worker logs. |
 | `CONVERGING` | Source write rate versus replay throughput and global checkpoint progress. |
-| `PREPARING_TARGET` | Target shard allocation and target health. |
-| `CATCHING_UP` | Source write block state, replay errors, and global checkpoint. |
+| `PREPARING_TARGET` | `waiting_for` in status (holding for an external signal), then target shard allocation and target health. |
+| `CATCHING_UP` | `waiting_for` in status (holding for an external signal), then source write block state, replay errors, and global checkpoint. |
 | `COMPLETING` | Alias update errors, document count validation, source write block cleanup. |
 
 See [Runbook: Stuck Migration](../operations/runbook-stuck-migration.md).

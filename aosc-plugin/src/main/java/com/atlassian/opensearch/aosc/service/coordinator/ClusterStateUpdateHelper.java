@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Submits {@link ClusterStateUpdateTask}s that patch {@link AoscMigrationsClusterState} for a single migration.
@@ -57,18 +58,35 @@ public class ClusterStateUpdateHelper {
         );
     }
 
-    /** Submit a combined phase + migration-level metadata update in a single cluster state write. */
+    /**
+     * Submit a combined phase + migration-level metadata update in a single cluster state write.
+     *
+     * <p>The metadata is read when the update task executes rather than when it is submitted, so a concurrent
+     * metadata writer that updates its in-memory copy before submitting is never overwritten by an older snapshot.</p>
+     */
     public CompletableFuture<AoscMigrationsClusterState.Entry> submitPhaseAndMetaUpdate(
         String migrationId,
         CoordinatorPhase newPhase,
-        MigrationMetadata meta
+        Supplier<MigrationMetadata> meta
     ) {
         return runGenericClusterStateUpdateTask(
             "aosc-phase-" + migrationId,
             new GenericAoscClusterStateUpdateTask(
                 migrationId,
-                entry -> entry.toBuilder().phase(newPhase).meta(meta).build(),
+                entry -> entry.toBuilder().phase(newPhase).meta(meta.get()).build(),
                 "Failed to update coordinator phase to " + newPhase + " — cluster state and SM may be out of sync"
+            )
+        );
+    }
+
+    /** Submit a migration-level metadata update that leaves the phase untouched. Metadata is read at execution time. */
+    public CompletableFuture<AoscMigrationsClusterState.Entry> submitMetaUpdate(String migrationId, Supplier<MigrationMetadata> meta) {
+        return runGenericClusterStateUpdateTask(
+            "aosc-meta-" + migrationId,
+            new GenericAoscClusterStateUpdateTask(
+                migrationId,
+                entry -> entry.toBuilder().meta(meta.get()).build(),
+                "Failed to update migration metadata"
             )
         );
     }

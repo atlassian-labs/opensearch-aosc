@@ -1,0 +1,92 @@
+---
+"Test signal endpoint records, de-duplicates, and rejects undeclared signals":
+  - do:
+      indices.create:
+        index: yaml-signal-source
+        body:
+          settings:
+            number_of_shards: 1
+            number_of_replicas: 0
+  - do:
+      indices.create:
+        index: yaml-signal-target
+        body:
+          settings:
+            number_of_shards: 1
+            number_of_replicas: 0
+  # Two signals gate cutover. Only one is ever sent, so the migration cannot
+  # complete underneath the test and the final cancel is deterministic.
+  - do:
+      aosc.start:
+        index: yaml-signal-source
+        body:
+          target_index: "yaml-signal-target"
+          alias: "yaml-signal-alias"
+          options:
+            wait_for_signals:
+              - signal: "approve-cutover"
+                before: "CUTTING_OVER"
+              - signal: "never-sent"
+                before: "CUTTING_OVER"
+                timeout_seconds: 3600
+  - match: { accepted: true }
+  - is_true: migration_id
+
+  - do:
+      aosc.signal:
+        index: yaml-signal-source
+        signal: approve-cutover
+  - match: { accepted: true }
+  - match: { signal: "approve-cutover" }
+  - match: { already_received: false }
+  - is_true: phase
+
+  - do:
+      aosc.signal:
+        index: yaml-signal-source
+        signal: approve-cutover
+  - match: { accepted: true }
+  - match: { already_received: true }
+
+  - do:
+      catch: bad_request
+      aosc.signal:
+        index: yaml-signal-source
+        signal: not-declared
+  - match: { error.type: illegal_argument_exception }
+  # Regexes here are compiled in comments mode, so the pattern must not rely on spaces.
+  - match: { error.reason: "/.*not-declared.*wait_for_signals.*/" }
+
+  - do:
+      aosc.cancel:
+        index: yaml-signal-source
+  - match: { accepted: true }
+
+---
+"Test start rejects an unbounded wait before COMPLETING":
+  - do:
+      indices.create:
+        index: yaml-signal-val-source
+        body:
+          settings:
+            number_of_shards: 1
+            number_of_replicas: 0
+  - do:
+      indices.create:
+        index: yaml-signal-val-target
+        body:
+          settings:
+            number_of_shards: 1
+            number_of_replicas: 0
+  - do:
+      catch: bad_request
+      aosc.start:
+        index: yaml-signal-val-source
+        body:
+          target_index: "yaml-signal-val-target"
+          alias: "yaml-signal-val-alias"
+          options:
+            wait_for_signals:
+              - signal: "verified"
+                before: "COMPLETING"
+  - match: { error.reason: "/.*timeout_seconds.*COMPLETING.*/" }

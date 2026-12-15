@@ -51,6 +51,8 @@ import org.apache.logging.log4j.ThreadContext;
  *   <li>{@code cutover_started} — cutover phase began</li>
  *   <li>{@code cutover_completed} — cutover succeeded; aliases swapped</li>
  *   <li>{@code cutover_failed} — cutover aborted; rollback attempted</li>
+ *   <li>{@code signal_received} — an external signal declared in {@code wait_for_signals} was delivered</li>
+ *   <li>{@code signal_timed_out} — a declared signal did not arrive within its timeout</li>
  *   <li>{@code migration_started} — coordinator left PENDING</li>
  *   <li>{@code migration_completed} — coordinator reached COMPLETED terminal</li>
  *   <li>{@code migration_failed} — coordinator reached FAILED terminal</li>
@@ -96,6 +98,8 @@ public final class MigrationAuditLogger {
     /** {@link ThreadContext} key — source / target document counts at cutover. */
     public static final String KEY_DOC_COUNT_SOURCE = "aosc.docCountSource";
     public static final String KEY_DOC_COUNT_TARGET = "aosc.docCountTarget";
+    /** {@link ThreadContext} key — external signal name (signal events). */
+    public static final String KEY_SIGNAL = "aosc.signal";
 
     private MigrationAuditLogger() {
         // utility
@@ -194,6 +198,38 @@ public final class MigrationAuditLogger {
             error == null ? "{} migrationId={}" : "{} migrationId={} error={}",
             error == null ? new Object[] { event, migrationId } : new Object[] { event, migrationId, error.toString() }
         );
+    }
+
+    /** An external signal declared in {@code wait_for_signals} was delivered. */
+    public static void recordSignalReceived(String migrationId, String signal, String beforePhase) {
+        recordSignalEvent("signal_received", migrationId, signal, beforePhase);
+    }
+
+    /** A declared external signal did not arrive within its timeout. */
+    public static void recordSignalTimedOut(String migrationId, String signal, String beforePhase) {
+        recordSignalEvent("signal_timed_out", migrationId, signal, beforePhase);
+    }
+
+    private static void recordSignalEvent(String event, String migrationId, String signal, String beforePhase) {
+        ThreadContext.put(KEY_SIGNAL, signal);
+        try {
+            emit(
+                event,
+                migrationId,
+                null,
+                null,
+                beforePhase,
+                null,
+                null,
+                "{} migrationId={} signal={} before={}",
+                event,
+                migrationId,
+                signal,
+                beforePhase
+            );
+        } finally {
+            ThreadContext.remove(KEY_SIGNAL);
+        }
     }
 
     /** Retention lease acquired on source primary. */

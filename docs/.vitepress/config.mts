@@ -30,6 +30,7 @@ function sidebar(): DefaultTheme.Sidebar {
         { text: "Change Shard Count", link: "/how-to/change-shard-count" },
         { text: "Change Mappings or Settings", link: "/how-to/change-mappings-or-settings" },
         { text: "Transform Documents", link: "/how-to/transform-documents" },
+        { text: "Wait for External Signals", link: "/how-to/wait-for-external-signals" },
         { text: "Cancel and Clean Up", link: "/how-to/cancel-and-clean-up" },
       ],
     },

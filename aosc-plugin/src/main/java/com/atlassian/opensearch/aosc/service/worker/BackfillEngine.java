@@ -12,11 +12,15 @@ import com.atlassian.opensearch.aosc.model.IndexDoc;
 import com.atlassian.opensearch.aosc.service.bulk.BulkWriter;
 import com.atlassian.opensearch.aosc.service.bulk.ThreadSafeDocSource;
 import com.atlassian.opensearch.aosc.service.bulk.WriteOp;
+import com.atlassian.opensearch.aosc.service.worker.routing.DeleteOperationRouter;
 import com.atlassian.opensearch.aosc.transform.TransformFunction;
 import com.atlassian.opensearch.aosc.utils.AoscLogger;
 import com.atlassian.opensearch.aosc.utils.LC;
 import com.atlassian.opensearch.aosc.utils.ShardHandle;
 
+import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.NumericDocValues;
+import org.apache.lucene.index.ReaderUtil;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.Sort;
@@ -24,13 +28,15 @@ import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.AlreadyClosedException;
 
 import org.opensearch.action.DocWriteRequest;
-import org.opensearch.action.index.IndexRequest;
 import org.opensearch.common.lucene.search.Queries;
 import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.index.engine.Engine;
 import org.opensearch.index.fieldvisitor.FieldsVisitor;
+import org.opensearch.index.mapper.VersionFieldMapper;
+import org.opensearch.index.translog.Translog;
 
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -71,8 +77,7 @@ public class BackfillEngine {
     }
 
     private final ShardHandle shardHandle;
-    private final String targetIndex;
-    private final TransformFunction transform;
+    private final TargetWrites writes;
     private final BulkWriter bulkWriter;
     /** Lucene page size for {@code searchAfter} — independent of the bulk write batch size. */
     private final IntSupplier readPageSize;
@@ -89,6 +94,8 @@ public class BackfillEngine {
 
     /** Acquired once in start(), closed in finishedFuture.whenComplete(). */
     private final AtomicReference<Engine.Searcher> activeSearcher = new AtomicReference<>();
+    private final AtomicReference<RetainedDeletes> retainedDeletes = new AtomicReference<>();
+    private volatile boolean deleteHistoryComplete;
     private volatile long totalDocs;
     private volatile long startTimeMillis;
 
@@ -113,11 +120,30 @@ public class BackfillEngine {
         Runnable startCallback,
         ProgressCallback progressCallback
     ) {
+        this(
+            logger,
+            bulkWriter,
+            shardHandle,
+            new TargetWrites(targetIndex, transform, false),
+            readPageSize,
+            startCallback,
+            progressCallback
+        );
+    }
+
+    BackfillEngine(
+        AoscLogger logger,
+        BulkWriter bulkWriter,
+        ShardHandle shardHandle,
+        TargetWrites writes,
+        IntSupplier readPageSize,
+        Runnable startCallback,
+        ProgressCallback progressCallback
+    ) {
         this.logger = Objects.requireNonNull(logger, "logger").forClass(BackfillEngine.class);
         this.bulkWriter = Objects.requireNonNull(bulkWriter, "bulkWriter");
         this.shardHandle = Objects.requireNonNull(shardHandle, "shardHandle");
-        this.targetIndex = Objects.requireNonNull(targetIndex, "targetIndex");
-        this.transform = Objects.requireNonNull(transform, "transform");
+        this.writes = Objects.requireNonNull(writes, "writes");
         this.readPageSize = readPageSize;
         this.startCallback = startCallback;
         this.progressCallback = progressCallback;
@@ -138,6 +164,10 @@ public class BackfillEngine {
      * @throws IllegalStateException if already started or cancelled
      */
     public CompletableFuture<BackfillResult> start() {
+        return start(-1, null, false);
+    }
+
+    CompletableFuture<BackfillResult> start(long checkpoint, DeleteOperationRouter deleteRouter, boolean allowIncomplete) {
         if (cancelled.get()) {
             throw new IllegalStateException("Cannot start — already cancelled");
         }
@@ -161,11 +191,15 @@ public class BackfillEngine {
             totalDocs = searcher.count(ROOT_DOCS_QUERY);
             logger.info("Backfill starting", kv(LC.EVENT, "backfill_start"), kv(LC.DOCS, totalDocs));
 
-            Iterator<WriteOp<BackfillBatchMetrics>> iterator = new BackfillDocIterator(searcher);
+            if (writes.preserveVersions && checkpoint >= 0) {
+                retainedDeletes.set(new RetainedDeletes(shardHandle.retainedHistory(checkpoint), checkpoint, allowIncomplete, logger));
+            }
+            RetainedDeletes history = retainedDeletes.get();
+            Iterator<WriteOp<BackfillBatchMetrics>> iterator = new BackfillDocIterator(searcher, history, deleteRouter);
             ThreadSafeDocSource<BackfillBatchMetrics> source = new ThreadSafeDocSource<>(iterator);
 
             bulkWriter.consumeAsync(source, batch -> {
-                long docsInBatch = batch.ops().stream().filter(WriteOp::isWritable).count();
+                long docsInBatch = batch.ops().stream().filter(op -> op.request().opType() == DocWriteRequest.OpType.INDEX).count();
                 documentsProcessed.addAndGet(docsInBatch);
                 batchCount.incrementAndGet();
                 logger.trace(
@@ -187,6 +221,7 @@ public class BackfillEngine {
                         kv(LC.DOCS, documentsProcessed.get()),
                         kv(LC.BATCHES, batchCount.get())
                     );
+                    deleteHistoryComplete = history == null || history.complete();
                     finishedFuture.complete(
                         new BackfillResult(
                             documentsProcessed.get(),
@@ -202,6 +237,10 @@ public class BackfillEngine {
         }
 
         return finishedFuture;
+    }
+
+    boolean deleteHistoryComplete() {
+        return deleteHistoryComplete;
     }
 
     /**
@@ -224,6 +263,14 @@ public class BackfillEngine {
 
     /** Closes the active searcher if open, swallowing any exception. */
     private void closeSearcherQuietly() {
+        RetainedDeletes deletes = retainedDeletes.getAndSet(null);
+        if (deletes != null) {
+            try {
+                deletes.close();
+            } catch (IOException e) {
+                logger.warn("Failed to close retained delete snapshot", e);
+            }
+        }
         Engine.Searcher searcher = activeSearcher.getAndSet(null);
         if (searcher != null) {
             try {
@@ -273,7 +320,15 @@ public class BackfillEngine {
         private final ArrayDeque<WriteOp<BackfillBatchMetrics>> outQueue = new ArrayDeque<>();
         private ScoreDoc lastDoc;
 
-        BackfillDocIterator(Engine.Searcher searcher) {
+        private final RetainedDeletes deletes;
+        private final DeleteOperationRouter deleteRouter;
+        private LeafReaderContext leaf;
+        private NumericDocValues versions;
+        private boolean liveDocsExhausted;
+
+        BackfillDocIterator(Engine.Searcher searcher, RetainedDeletes deletes, DeleteOperationRouter deleteRouter) {
+            this.deletes = deletes;
+            this.deleteRouter = deleteRouter;
             this.searcher = searcher;
         }
 
@@ -285,10 +340,19 @@ public class BackfillEngine {
             // the owned-slice filter), so one buildIndexWriteOps call does not guarantee an outQueue entry.
             try {
                 while (outQueue.isEmpty()) {
+                    if (liveDocsExhausted) {
+                        Translog.Delete delete = deletes == null ? null : deletes.next(searcher, cancelled::get);
+                        if (delete == null) return false;
+                        for (DocWriteRequest<?> request : writes.delete(delete, deleteRouter)) {
+                            outQueue.add(WriteOp.of(request, BackfillBatchMetrics.ZERO));
+                        }
+                        continue;
+                    }
                     if (sourceBuffer.isEmpty()) {
                         TopDocs topDocs = searcher.searchAfter(lastDoc, ROOT_DOCS_QUERY, readPageSize.getAsInt(), Sort.INDEXORDER);
                         if (topDocs.scoreDocs == null || topDocs.scoreDocs.length == 0) {
-                            return false;
+                            liveDocsExhausted = true;
+                            continue;
                         }
                         sourceBuffer.addAll(Arrays.asList(topDocs.scoreDocs));
                     }
@@ -323,22 +387,25 @@ public class BackfillEngine {
             String routing = fieldsVisitor.routing();
             Map<String, Object> sourceMap = XContentHelper.convertToMap(sourceBytes, true).v2();
 
-            List<IndexDoc> outputs = transform.apply(new IndexDoc(docId, routing, sourceMap, shardHandle.shardNum()));
-
+            IndexDoc input = new IndexDoc(docId, routing, sourceMap, shardHandle.shardNum());
+            long version = writes.preserveVersions ? readVersion(scoreDoc.doc) : 0;
             int emitted = 0;
-            for (IndexDoc out : outputs) {
-                int counted = (emitted++ == 0) ? 1 : 0;
-                outQueue.add(WriteOp.of(buildIndexRequest(out), new BackfillBatchMetrics(counted)));
+            for (DocWriteRequest<?> request : writes.index(input, version)) {
+                outQueue.add(WriteOp.of(request, new BackfillBatchMetrics(emitted++ == 0 ? 1 : 0)));
             }
         }
 
-        /** Builds an IndexRequest from a single transform output. */
-        private IndexRequest buildIndexRequest(IndexDoc out) {
-            IndexRequest req = new IndexRequest(targetIndex).id(out.id()).source(out.source()).opType(DocWriteRequest.OpType.INDEX);
-            if (out.routing() != null) {
-                req.routing(out.routing());
+        /** Sort.INDEXORDER lets us reuse the forward-only cursor across pages in each segment. */
+        private long readVersion(int docId) throws IOException {
+            if (leaf == null || docId >= leaf.docBase + leaf.reader().maxDoc()) {
+                List<LeafReaderContext> leaves = searcher.getIndexReader().leaves();
+                leaf = leaves.get(ReaderUtil.subIndex(docId, leaves));
+                versions = leaf.reader().getNumericDocValues(VersionFieldMapper.NAME);
             }
-            return req;
+            if (versions == null || !versions.advanceExact(docId - leaf.docBase)) {
+                throw new IllegalStateException("Missing _version for Lucene docId=" + docId);
+            }
+            return versions.longValue();
         }
     }
 }

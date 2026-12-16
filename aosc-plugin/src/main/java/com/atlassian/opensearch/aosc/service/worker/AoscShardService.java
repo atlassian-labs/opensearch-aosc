@@ -14,6 +14,7 @@ import com.atlassian.opensearch.aosc.model.phase.CoordinatorPhase;
 import com.atlassian.opensearch.aosc.service.coordinator.AoscCoordinatorService;
 import com.atlassian.opensearch.aosc.service.worker.routing.DeleteOperationRouter;
 import com.atlassian.opensearch.aosc.transform.TransformFactory;
+import com.atlassian.opensearch.aosc.transform.TransformFunction;
 import com.atlassian.opensearch.aosc.utils.AoscLogger;
 import com.atlassian.opensearch.aosc.utils.AsyncClientHelper;
 import com.atlassian.opensearch.aosc.utils.LC;
@@ -269,13 +270,18 @@ public class AoscShardService implements ClusterStateListener, IndexEventListene
             primaryShard.shardNum()
         );
 
+        TransformFunction transform = transformFactory.create(entry.transformScript(), sourceMeta, targetMeta);
+        if (options.preserveVersions() && entry.transformScript() != null && !entry.transformScript().isDeleteAware()) {
+            transform = TargetWrites.requireStableIdentity(transform);
+        }
+
         return new ShardMigrationWorker(
             logger,
             entry.migrationId(),
             primaryShard,
             entry.targetIndex(),
             deleteOperationRouter,
-            transformFactory.create(entry.transformScript(), sourceMeta, targetMeta),
+            transform,
             options,
             clientHelper,
             threadPool,

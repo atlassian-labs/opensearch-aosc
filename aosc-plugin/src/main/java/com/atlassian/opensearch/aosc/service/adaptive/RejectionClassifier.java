@@ -15,6 +15,7 @@ import org.opensearch.core.common.breaker.CircuitBreakingException;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.shard.IllegalIndexShardStateException;
 import org.opensearch.index.shard.ShardNotFoundException;
 
@@ -54,11 +55,16 @@ public final class RejectionClassifier {
      * @return RejectionKind classification
      */
     public static RejectionKind classify(BulkResponse response, Throwable t) {
+        return classify(response, t, false);
+    }
+
+    /** External writes may skip a stale version, but other causes of HTTP 409 must fail. */
+    public static RejectionKind classify(BulkResponse response, Throwable t, boolean externalVersions) {
         if (t != null) {
             return classifyException(t);
         }
         if (response != null && response.hasFailures()) {
-            return classifyBulkResponse(response);
+            return classifyBulkResponse(response, externalVersions);
         }
         return RejectionKind.NONE;
     }
@@ -115,7 +121,7 @@ public final class RejectionClassifier {
      * overflow surfaces exactly that way, so a status-only check would misclassify it as
      * {@link RejectionKind#FATAL} and the controller would never shrink.
      */
-    private static RejectionKind classifyBulkResponse(BulkResponse response) {
+    private static RejectionKind classifyBulkResponse(BulkResponse response, boolean externalVersions) {
         var items = response.getItems();
         if (items == null) {
             return RejectionKind.TRANSIENT;
@@ -125,7 +131,7 @@ public final class RejectionClassifier {
         boolean anyFatal = false;
         boolean anyTransient = false;
         for (var item : items) {
-            RejectionKind kind = classifyFailedItem(item);
+            RejectionKind kind = classifyFailedItem(item, externalVersions);
             if (kind == RejectionKind.OVERLOAD) {
                 anyOverload = true;
             } else if (kind == RejectionKind.FATAL) {
@@ -152,7 +158,7 @@ public final class RejectionClassifier {
      * overflow (IAE → 400 → OVERLOAD). Falls back to status-code bucketing.
      * Returns {@code null} for items without failures and ignorable 409 conflicts.
      */
-    private static RejectionKind classifyFailedItem(BulkItemResponse item) {
+    private static RejectionKind classifyFailedItem(BulkItemResponse item, boolean externalVersions) {
         var failure = item.getFailure();
         if (failure == null) return null;
 
@@ -165,13 +171,13 @@ public final class RejectionClassifier {
         }
 
         int statusCode = failure.getStatus().getStatus();
-        if (isIgnorableConflict(statusCode)) return null;
+        if (statusCode == 409) {
+            if (!externalVersions) return null;
+            for (Throwable cur : causeChain(cause)) {
+                if (cur instanceof VersionConflictEngineException) return null;
+            }
+        }
         return classifyByStatusCode(statusCode);
-    }
-
-    /** 409 conflicts are expected during backfill (target already has newer/equal version). */
-    private static boolean isIgnorableConflict(int statusCode) {
-        return statusCode == 409;
     }
 
     /** Maps an HTTP status code to a {@link RejectionKind} (status-only fallback). */

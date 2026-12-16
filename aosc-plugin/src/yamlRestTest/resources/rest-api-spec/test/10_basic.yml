@@ -130,3 +130,98 @@
       aosc.cancel:
         index: yaml-rwb2-source
   - match: { accepted: true }
+
+---
+"Test start accepts external_gte and persists it in status":
+  - do:
+      indices.create:
+        index: yaml-versions-src
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0 }
+  - do:
+      indices.create:
+        index: yaml-versions-tgt
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0 }
+  - do:
+      aosc.start:
+        index: yaml-versions-src
+        body:
+          target_index: yaml-versions-tgt
+          alias: yaml-versions
+          options:
+            version_type: external_gte
+  - match: { accepted: true }
+  - do:
+      aosc.status:
+        index: yaml-versions-src
+  - match: { options.version_type: external_gte }
+  - do:
+      aosc.cancel:
+        index: yaml-versions-src
+
+---
+"Test invalid version policy cannot silently fall back to internal":
+  - do:
+      catch: bad_request
+      aosc.start:
+        index: yaml-invalid-src
+        body:
+          target_index: yaml-invalid-tgt
+          alias: yaml-invalid
+          options:
+            version_type: external
+  - match: { error.reason: /version_type/ }
+
+---
+"Test external versions require adequate target delete retention":
+  - do:
+      indices.create:
+        index: retention-src
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0, gc_deletes: 1h }
+  - do:
+      indices.create:
+        index: retention-tgt
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0, gc_deletes: 1s }
+  - do:
+      catch: bad_request
+      aosc.start:
+        index: retention-src
+        body:
+          target_index: retention-tgt
+          alias: retention
+          options:
+            version_type: external_gte
+  - match: { error.reason: /index.gc_deletes/ }
+
+---
+"Test external versions reject a target with delete history and no live documents":
+  - do:
+      indices.create:
+        index: dirty-src
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0 }
+  - do:
+      indices.create:
+        index: dirty-tgt
+        body:
+          settings: { number_of_shards: 1, number_of_replicas: 0 }
+  - do:
+      catch: missing
+      delete:
+        index: dirty-tgt
+        id: gone
+        version_type: external_gte
+        version: 100
+  - do:
+      catch: bad_request
+      aosc.start:
+        index: dirty-src
+        body:
+          target_index: dirty-tgt
+          alias: dirty
+          options:
+            version_type: external_gte
+  - match: { error.reason: "external_gte requires a fresh target without prior writes or deletes" }

@@ -18,6 +18,7 @@ import com.atlassian.opensearch.aosc.utils.LC;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.index.VersionType;
 import org.opensearch.threadpool.ThreadPool;
 
 import java.util.Objects;
@@ -67,9 +68,11 @@ public final class BulkWriteHelper {
         long startNanos = System.nanoTime();
         int attemptCount = attemptNum + 1;
 
+        // Each writer serves one migration. All requests in its batch have the same version policy.
+        boolean externalVersions = !request.requests().isEmpty() && request.requests().get(0).versionType() == VersionType.EXTERNAL_GTE;
         return clientHelper.executeBulkAsync(request).<CompletableFuture<BulkOutcome>>handle((response, ex) -> {
             long tookMillis = (System.nanoTime() - startNanos) / 1_000_000;
-            RejectionKind kind = RejectionClassifier.classify(response, ex);
+            RejectionKind kind = RejectionClassifier.classify(response, ex, externalVersions);
             BulkOutcome outcome = toOutcome(request, tookMillis, attemptCount, kind, response, ex);
 
             if (outcome.isSuccess() || kind != RejectionKind.TRANSIENT || attemptNum >= MAX_BULK_RETRIES) {

@@ -93,6 +93,42 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
     @JsonProperty("remove_source_write_block_on_success")
     private Boolean removeSourceWriteBlockOnSuccess;
 
+    /** Absent on legacy requests, cluster state and migration documents. */
+    @JsonProperty("version_type")
+    private String versionType;
+
+    @JsonProperty("allow_incomplete_delete_history")
+    private Boolean allowIncompleteDeleteHistory;
+
+    public boolean preserveVersions() {
+        return "external_gte".equals(versionType);
+    }
+
+    /** Retain the pre-versioning constructor for callers compiled against earlier plugin builds. */
+    public MigrationRequestOptions(
+        Integer convergenceThresholdPerShard,
+        Integer maxConvergenceRoundsPerShard,
+        Integer docCountTolerance,
+        Map<String, Object> validationQuery,
+        Boolean acceptDataLossIfCustomRoutingIsUsed,
+        Map<String, String> transientTargetSettings,
+        Integer targetReadyTimeoutSeconds,
+        Boolean removeSourceWriteBlockOnSuccess
+    ) {
+        this(
+            convergenceThresholdPerShard,
+            maxConvergenceRoundsPerShard,
+            docCountTolerance,
+            validationQuery,
+            acceptDataLossIfCustomRoutingIsUsed,
+            transientTargetSettings,
+            targetReadyTimeoutSeconds,
+            removeSourceWriteBlockOnSuccess,
+            null,
+            null
+        );
+    }
+
     /**
      * Parse {@code validation_query} into a {@link QueryBuilder}.
      * Returns {@code null} when the query is absent or empty.
@@ -149,6 +185,8 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             options.transientTargetSettings = this.transientTargetSettings;
             options.targetReadyTimeoutSeconds = this.targetReadyTimeoutSeconds;
             options.removeSourceWriteBlockOnSuccess = this.removeSourceWriteBlockOnSuccess;
+            options.versionType = this.versionType;
+            options.allowIncompleteDeleteHistory = this.allowIncompleteDeleteHistory;
             return options;
         }
 
@@ -173,6 +211,10 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
         merged.removeSourceWriteBlockOnSuccess = requestOptions.removeSourceWriteBlockOnSuccess != null
             ? requestOptions.removeSourceWriteBlockOnSuccess
             : this.removeSourceWriteBlockOnSuccess;
+        merged.versionType = requestOptions.versionType != null ? requestOptions.versionType : this.versionType;
+        merged.allowIncompleteDeleteHistory = requestOptions.allowIncompleteDeleteHistory != null
+            ? requestOptions.allowIncompleteDeleteHistory
+            : this.allowIncompleteDeleteHistory;
         return merged;
     }
 
@@ -196,6 +238,12 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             targetReadyTimeoutSeconds == null ? null : targetReadyTimeoutSeconds + "s",
             ex
         );
+        if (versionType != null && !"internal".equals(versionType) && !preserveVersions()) {
+            ex = ValidateActions.addValidationError("version_type must be internal or external_gte", ex);
+        }
+        if (Boolean.TRUE.equals(allowIncompleteDeleteHistory) && !preserveVersions()) {
+            ex = ValidateActions.addValidationError("allow_incomplete_delete_history requires version_type=external_gte", ex);
+        }
         if (docCountTolerance != null && docCountTolerance < 0) {
             ex = ValidateActions.addValidationError("doc_count_tolerance must be >= 0, got " + docCountTolerance, ex);
         }

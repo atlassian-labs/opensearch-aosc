@@ -42,6 +42,7 @@ import java.util.Objects;
 public final class MigrationMetadata implements JacksonWriteable, JacksonToXContentObject {
 
     // ---- Well-known keys (shard-level) ----
+    public static final String DELETE_HISTORY_COMPLETE = "delete_history_complete";
     public static final String ACTIVE_LEASE = "active_lease";
 
     // ---- Well-known keys (migration-level) ----

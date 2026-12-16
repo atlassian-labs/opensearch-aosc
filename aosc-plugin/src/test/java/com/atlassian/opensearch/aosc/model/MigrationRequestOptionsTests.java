@@ -28,6 +28,24 @@ import java.util.Map;
 
 public class MigrationRequestOptionsTests extends OpenSearchTestCase {
 
+    public void testExternalVersionsAreOptInAndPersistThroughMergeAndWire() throws IOException {
+        MigrationRequestOptions defaults = new MigrationRequestOptions();
+        assertFalse(defaults.preserveVersions());
+        assertNull(defaults.getVersionType());
+        MigrationRequestOptions opts = new MigrationRequestOptions().setVersionType("external_gte").setAllowIncompleteDeleteHistory(true);
+        assertNull(opts.validate());
+        assertEquals(opts, defaults.mergeWith(opts));
+        assertEquals(opts, opts.mergeWith(null));
+        assertEquals(opts, opts.mergeWith(defaults));
+        assertFalse(opts.mergeWith(new MigrationRequestOptions().setAllowIncompleteDeleteHistory(false)).getAllowIncompleteDeleteHistory());
+        BytesStreamOutput out = new BytesStreamOutput();
+        opts.writeTo(out);
+        assertEquals(opts, new MigrationRequestOptions(out.bytes().streamInput()));
+        assertNotNull(new MigrationRequestOptions().setVersionType("external").validate());
+        assertNotNull(new MigrationRequestOptions().setAllowIncompleteDeleteHistory(true).validate());
+        assertNull(new MigrationRequestOptions().setVersionType("internal").validate());
+    }
+
     // ---- Writeable round-trip: all fields ----
     public void testWriteableRoundTrip() throws IOException {
         MigrationRequestOptions original = new MigrationRequestOptions().setConvergenceThresholdPerShard(10)

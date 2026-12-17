@@ -34,7 +34,9 @@ public class MigrationRequestOptionsTests extends OpenSearchTestCase {
         MigrationRequestOptions defaults = new MigrationRequestOptions();
         assertFalse(defaults.preserveVersions());
         assertNull(defaults.getVersionType());
-        MigrationRequestOptions opts = new MigrationRequestOptions().setVersionType("external_gte").setAllowIncompleteDeleteHistory(true);
+        MigrationRequestOptions opts = new MigrationRequestOptions().setVersionType("external_gte")
+            .setAllowIncompleteDeleteHistory(true)
+            .setWaitForSignals(List.of(signalWait("approve-cutover", "CUTTING_OVER", null)));
         assertNull(opts.validate());
         assertEquals(opts, defaults.mergeWith(opts));
         assertEquals(opts, opts.mergeWith(null));

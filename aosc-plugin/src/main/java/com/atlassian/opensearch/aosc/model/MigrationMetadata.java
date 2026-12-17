@@ -7,6 +7,7 @@
  */
 package com.atlassian.opensearch.aosc.model;
 
+import com.atlassian.opensearch.aosc.model.phase.CoordinatorPhase;
 import com.atlassian.opensearch.aosc.utils.jackson.JacksonHelper;
 import com.atlassian.opensearch.aosc.utils.jackson.JacksonToXContentObject;
 import com.atlassian.opensearch.aosc.utils.jackson.JacksonWriteable;
@@ -52,6 +53,19 @@ public final class MigrationMetadata implements JacksonWriteable, JacksonToXCont
 
     /** Key prefix for original target index settings captured before applying transient optimizations. */
     public static final String ORIGINAL_TARGET_SETTINGS_PREFIX = "target.original.";
+
+    /** Key prefix for external-signal bookkeeping (see {@link SignalWait}). */
+    public static final String SIGNAL_PREFIX = "signal.";
+
+    /** Key holding the epoch millis at which the named signal was received. */
+    public static String signalReceivedKey(String signal) {
+        return SIGNAL_PREFIX + signal + ".received_at";
+    }
+
+    /** Key holding the epoch millis at which the migration started holding for the signals declared before {@code phase}. */
+    public static String signalHoldStartedKey(CoordinatorPhase phase) {
+        return "signal_hold." + phase + ".started_at";
+    }
 
     public static final MigrationMetadata EMPTY = new MigrationMetadata(Collections.emptyMap());
 

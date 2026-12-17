@@ -49,6 +49,7 @@ Most code lives in shared source directories (`src/*/java/`) and compiles agains
 | `TransportStartMigrationAction` | Start validation and coordinator handoff. |
 | `AoscCoordinatorService` | Manages active coordinators on the cluster-manager node. |
 | `MigrationCoordinator` | Coordinator phase handlers and cutover orchestration. |
+| `SignalGate` | Tracks external signals a coordinator phase hand-over is holding on. |
 | `AoscShardService` | Creates and manages shard workers on data nodes. |
 | `ShardMigrationWorker` | Worker state machine. |
 | `BackfillEngine` | Reads source documents and emits target index requests. |

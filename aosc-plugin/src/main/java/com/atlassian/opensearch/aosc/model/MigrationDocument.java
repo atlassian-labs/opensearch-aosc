@@ -98,6 +98,12 @@ public class MigrationDocument implements JacksonWriteable, JacksonToXContentObj
     @Builder.Default
     private final MigrationMetadata meta = MigrationMetadata.EMPTY;
 
+    /** External signals the migration is currently held on. Empty, and left out of the response, when it is not waiting. */
+    @JsonProperty("waiting_for")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @Builder.Default
+    private final List<PendingSignal> waitingFor = Collections.emptyList();
+
     public MigrationDocument(StreamInput in) throws IOException {
         MigrationDocument obj = JacksonHelper.readFrom(in, MigrationDocument.class);
         this.migrationId = obj.migrationId;
@@ -116,6 +122,7 @@ public class MigrationDocument implements JacksonWriteable, JacksonToXContentObj
         this.cutoverContext = obj.cutoverContext;
         this.transitionHistory = obj.transitionHistory;
         this.meta = obj.meta;
+        this.waitingFor = obj.waitingFor;
         this.shards = obj.shards;
     }
 

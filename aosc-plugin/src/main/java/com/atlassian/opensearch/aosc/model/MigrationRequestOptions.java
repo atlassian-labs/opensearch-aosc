@@ -8,6 +8,7 @@
 package com.atlassian.opensearch.aosc.model;
 
 import com.atlassian.opensearch.aosc.AoscSettings;
+import com.atlassian.opensearch.aosc.model.phase.CoordinatorPhase;
 import com.atlassian.opensearch.aosc.utils.jackson.JacksonHelper;
 import com.atlassian.opensearch.aosc.utils.jackson.JacksonToXContentObject;
 import com.atlassian.opensearch.aosc.utils.jackson.JacksonWriteable;
@@ -32,8 +33,11 @@ import org.opensearch.index.query.QueryBuilders;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Per-migration tunable options. All fields are optional with sensible defaults.
@@ -93,6 +97,13 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
     @JsonProperty("remove_source_write_block_on_success")
     private Boolean removeSourceWriteBlockOnSuccess;
 
+    /**
+     * External signals the migration must receive before entering specific coordinator phases.
+     * Null or empty means the migration never waits on external input.
+     */
+    @JsonProperty("wait_for_signals")
+    private List<SignalWait> waitForSignals;
+
     /** Absent on legacy requests, cluster state and migration documents. */
     @JsonProperty("version_type")
     private String versionType;
@@ -124,9 +135,40 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             transientTargetSettings,
             targetReadyTimeoutSeconds,
             removeSourceWriteBlockOnSuccess,
+            null
+        );
+    }
+
+    /** Retain the constructor that accepts coordinator signal waits. */
+    public MigrationRequestOptions(
+        Integer convergenceThresholdPerShard,
+        Integer maxConvergenceRoundsPerShard,
+        Integer docCountTolerance,
+        Map<String, Object> validationQuery,
+        Boolean acceptDataLossIfCustomRoutingIsUsed,
+        Map<String, String> transientTargetSettings,
+        Integer targetReadyTimeoutSeconds,
+        Boolean removeSourceWriteBlockOnSuccess,
+        List<SignalWait> waitForSignals
+    ) {
+        this(
+            convergenceThresholdPerShard,
+            maxConvergenceRoundsPerShard,
+            docCountTolerance,
+            validationQuery,
+            acceptDataLossIfCustomRoutingIsUsed,
+            transientTargetSettings,
+            targetReadyTimeoutSeconds,
+            removeSourceWriteBlockOnSuccess,
+            waitForSignals,
             null,
             null
         );
+    }
+
+    /** Resolves {@link #waitForSignals} with its default — no waits when unset. */
+    public List<SignalWait> signalWaits() {
+        return waitForSignals == null ? List.of() : waitForSignals;
     }
 
     /**
@@ -170,7 +212,8 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             false,
             transientSettings.isEmpty() ? null : transientSettings,
             (int) clusterSettings.get(AoscSettings.TARGET_READY_TIMEOUT).getSeconds(),
-            clusterSettings.get(AoscSettings.REMOVE_SOURCE_WRITE_BLOCK_ON_SUCCESS)
+            clusterSettings.get(AoscSettings.REMOVE_SOURCE_WRITE_BLOCK_ON_SUCCESS),
+            null // waitForSignals — only ever set per migration
         );
     }
 
@@ -187,6 +230,7 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             options.removeSourceWriteBlockOnSuccess = this.removeSourceWriteBlockOnSuccess;
             options.versionType = this.versionType;
             options.allowIncompleteDeleteHistory = this.allowIncompleteDeleteHistory;
+            options.waitForSignals = this.waitForSignals;
             return options;
         }
 
@@ -215,6 +259,7 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
         merged.allowIncompleteDeleteHistory = requestOptions.allowIncompleteDeleteHistory != null
             ? requestOptions.allowIncompleteDeleteHistory
             : this.allowIncompleteDeleteHistory;
+        merged.waitForSignals = requestOptions.waitForSignals != null ? requestOptions.waitForSignals : this.waitForSignals;
         return merged;
     }
 
@@ -255,6 +300,48 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
                         ex
                     );
                 }
+            }
+        }
+        ex = validateWaitForSignals(ex);
+        return ex;
+    }
+
+    private ActionRequestValidationException validateWaitForSignals(ActionRequestValidationException ex) {
+        Set<String> seen = new HashSet<>();
+        for (SignalWait wait : signalWaits()) {
+            if (wait == null) {
+                ex = ValidateActions.addValidationError("wait_for_signals entries must not be null", ex);
+                continue;
+            }
+            String name = wait.signal();
+            if (name == null || !SignalWait.NAME_PATTERN.matcher(name).matches()) {
+                ex = ValidateActions.addValidationError(
+                    "wait_for_signals.signal must match " + SignalWait.NAME_PATTERN.pattern() + ", got '" + name + "'",
+                    ex
+                );
+            } else if (!seen.add(name)) {
+                ex = ValidateActions.addValidationError("wait_for_signals.signal '" + name + "' is declared more than once", ex);
+            }
+            CoordinatorPhase before = wait.beforePhase();
+            if (before == null || !SignalWait.SUPPORTED_BEFORE.contains(before)) {
+                ex = ValidateActions.addValidationError(
+                    "wait_for_signals.before must be one of " + SignalWait.SUPPORTED_BEFORE + ", got '" + wait.before() + "'",
+                    ex
+                );
+            }
+            Integer timeout = wait.timeoutSeconds();
+            if (timeout != null && timeout <= 0) {
+                ex = ValidateActions.addValidationError("wait_for_signals.timeout_seconds must be > 0, got " + timeout, ex);
+            }
+            // The source is write-blocked while waiting to enter COMPLETING, so that wait must be bounded.
+            if (before == CoordinatorPhase.COMPLETING && (timeout == null || timeout > SignalWait.MAX_WRITE_BLOCKED_TIMEOUT_SECONDS)) {
+                ex = ValidateActions.addValidationError(
+                    "wait_for_signals.timeout_seconds is required before COMPLETING and must be <= "
+                        + SignalWait.MAX_WRITE_BLOCKED_TIMEOUT_SECONDS
+                        + " because the source index is write-blocked while waiting, got "
+                        + timeout,
+                    ex
+                );
             }
         }
         return ex;

@@ -15,6 +15,8 @@ import com.atlassian.opensearch.aosc.action.clear.ClearClusterStateAction;
 import com.atlassian.opensearch.aosc.action.clear.TransportClearClusterStateAction;
 import com.atlassian.opensearch.aosc.action.list.ListMigrationsAction;
 import com.atlassian.opensearch.aosc.action.list.TransportListMigrationsAction;
+import com.atlassian.opensearch.aosc.action.signal.SignalMigrationAction;
+import com.atlassian.opensearch.aosc.action.signal.TransportSignalMigrationAction;
 import com.atlassian.opensearch.aosc.action.start.StartMigrationAction;
 import com.atlassian.opensearch.aosc.action.start.TransportStartMigrationAction;
 import com.atlassian.opensearch.aosc.action.status.GetMigrationStatusAction;
@@ -27,6 +29,7 @@ import com.atlassian.opensearch.aosc.rest.RestCleanupLeasesAction;
 import com.atlassian.opensearch.aosc.rest.RestClearClusterStateAction;
 import com.atlassian.opensearch.aosc.rest.RestGetMigrationStatusAction;
 import com.atlassian.opensearch.aosc.rest.RestListMigrationsAction;
+import com.atlassian.opensearch.aosc.rest.RestSignalMigrationAction;
 import com.atlassian.opensearch.aosc.rest.RestStartMigrationAction;
 import com.atlassian.opensearch.aosc.service.coordinator.AoscCoordinatorService;
 import com.atlassian.opensearch.aosc.service.coordinator.MigrationDocumentService;
@@ -167,6 +170,7 @@ public class AoscPlugin extends Plugin implements ActionPlugin, SystemIndexPlugi
         return Arrays.asList(
             new RestStartMigrationAction(),
             new RestCancelMigrationAction(),
+            new RestSignalMigrationAction(),
             new RestGetMigrationStatusAction(),
             new RestListMigrationsAction(),
             new RestCleanupLeasesAction(),
@@ -180,6 +184,7 @@ public class AoscPlugin extends Plugin implements ActionPlugin, SystemIndexPlugi
             // Migration lifecycle
             new ActionHandler<>(StartMigrationAction.INSTANCE, TransportStartMigrationAction.class),
             new ActionHandler<>(CancelMigrationAction.INSTANCE, TransportCancelMigrationAction.class),
+            new ActionHandler<>(SignalMigrationAction.INSTANCE, TransportSignalMigrationAction.class),
             new ActionHandler<>(GetMigrationStatusAction.INSTANCE, TransportGetMigrationStatusAction.class),
 
             // Worker → coordinator shard status updates — routed to ClusterManager

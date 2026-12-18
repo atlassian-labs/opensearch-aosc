@@ -16,14 +16,19 @@ import com.atlassian.opensearch.aosc.utils.AsyncClientHelper;
 import org.opensearch.action.bulk.BulkItemResponse;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
+import org.opensearch.action.delete.DeleteRequest;
+import org.opensearch.action.index.IndexRequest;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.VersionType;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.TestThreadPool;
 import org.opensearch.threadpool.ThreadPool;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -64,6 +69,38 @@ public class BulkWriteHelperTests extends OpenSearchTestCase {
         assertTrue(outcome.isSuccess());
         assertEquals(RejectionKind.NONE, outcome.getRejectionKind());
         assertEquals(1, outcome.getAttemptCount());
+    }
+
+    @SuppressWarnings("unchecked")
+    public void testExternalRetryKeepsOriginalVersionsAndOrder() throws Exception {
+        BulkRequest request = new BulkRequest().add(
+            new IndexRequest("target").id("id").source(Map.of("x", 1)).versionType(VersionType.EXTERNAL_GTE).version(8)
+        ).add(new DeleteRequest("target", "id").versionType(VersionType.EXTERNAL_GTE).version(9));
+        var client = MockClientFactory.mockClient();
+        AtomicInteger attempts = new AtomicInteger();
+        doAnswer(inv -> {
+            BulkRequest sent = inv.getArgument(0);
+            ActionListener<BulkResponse> listener = inv.getArgument(1);
+            assertEquals(2, sent.numberOfActions());
+            assertEquals(8L, sent.requests().get(0).version());
+            assertEquals(9L, sent.requests().get(1).version());
+            assertEquals(VersionType.EXTERNAL_GTE, sent.requests().get(0).versionType());
+            assertEquals(VersionType.EXTERNAL_GTE, sent.requests().get(1).versionType());
+            if (attempts.incrementAndGet() == 1) {
+                listener.onFailure(new IOException("response lost"));
+            } else {
+                listener.onResponse(new BulkResponse(new BulkItemResponse[0], 1));
+            }
+            return null;
+        }).when(client).bulk(any(BulkRequest.class), any(ActionListener.class));
+        BulkOutcome outcome = BulkWriteHelper.submitBulkAsyncWithOutcome(
+            AsyncClientHelper.wrap(client),
+            request,
+            AoscLogger.create(BulkWriteHelper.class),
+            threadPool
+        ).get(5, TimeUnit.SECONDS);
+        assertTrue(outcome.isSuccess());
+        assertEquals(2, outcome.getAttemptCount());
     }
 
     public void testTransientRetriesAndExhausts() throws Exception {

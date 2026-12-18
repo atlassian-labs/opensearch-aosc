@@ -106,6 +106,11 @@ public class ShardHandle {
         }
     }
 
+    /** Sparse Lucene history. The backfill reader checks coverage separately from post-checkpoint replay. */
+    public Translog.Snapshot retainedHistory(long checkpoint) throws IOException {
+        return indexShard.newChangesSnapshot("aosc-retained-deletes", 0, checkpoint, false, false);
+    }
+
     /**
      * Acquires a searcher for reading documents from the shard.
      * Stashes the thread context and injects a read action so that the

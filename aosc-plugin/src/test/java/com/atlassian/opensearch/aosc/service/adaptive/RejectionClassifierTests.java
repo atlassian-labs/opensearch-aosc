@@ -15,6 +15,7 @@ import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.shard.ShardNotFoundException;
 import org.opensearch.test.OpenSearchTestCase;
 
@@ -98,6 +99,17 @@ public class RejectionClassifierTests extends OpenSearchTestCase {
     public void test409ConflictItemIsIgnored() {
         BulkResponse response = mockResponseWithItem(RestStatus.CONFLICT);
         assertEquals(RejectionKind.NONE, RejectionClassifier.classify(response, null));
+    }
+
+    public void testExternalWritesOnlyIgnoreVersionConflicts() {
+        BulkResponse response = mockResponseWithItem(RestStatus.CONFLICT);
+        assertEquals(RejectionKind.FATAL, RejectionClassifier.classify(response, null, true));
+        VersionConflictEngineException stale = new VersionConflictEngineException(new ShardId("idx", "uuid", 0), "id", "stale");
+        when(response.getItems()[0].getFailure().getCause()).thenReturn(stale);
+        assertEquals(RejectionKind.NONE, RejectionClassifier.classify(response, null, true));
+        BulkResponse mixed = mockResponseWithItems(RestStatus.CONFLICT, RestStatus.BAD_REQUEST);
+        when(mixed.getItems()[0].getFailure().getCause()).thenReturn(stale);
+        assertEquals(RejectionKind.FATAL, RejectionClassifier.classify(mixed, null, true));
     }
 
     /** A mix of 409 conflicts and a real 400 fatal must still surface as FATAL. */

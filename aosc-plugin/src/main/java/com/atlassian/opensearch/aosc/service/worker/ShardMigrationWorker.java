@@ -69,6 +69,7 @@ public class ShardMigrationWorker implements Closeable {
     private final RetentionLeaseManager leaseManager;
     private final TranslogReplayEngine replayEngine;
     private final BackfillEngine backfillEngine;
+    private final DeleteOperationRouter deleteOperationRouter;
     private final TranslogReplayEngine convergenceEngine;
     private final TranslogReplayEngine catchUpEngine;
 
@@ -132,7 +133,7 @@ public class ShardMigrationWorker implements Closeable {
         this.leaseManager = new RetentionLeaseManager(logger, clientHelper, shardHandle.shardId(), migrationId);
 
         Objects.requireNonNull(targetIndex, "targetIndex");
-        Objects.requireNonNull(deleteOperationRouter, "deleteOperationRouter");
+        this.deleteOperationRouter = Objects.requireNonNull(deleteOperationRouter, "deleteOperationRouter");
         Objects.requireNonNull(transform, "transform");
 
         // Initialize metrics before engine constructors — lambdas capture these AtomicReference fields
@@ -152,12 +153,12 @@ public class ShardMigrationWorker implements Closeable {
         BulkWriter convergenceWriter = writerFactory.createReplayWriter(convergenceLog);
         BulkWriter catchUpWriter = writerFactory.createReplayWriter(catchUpLog);
 
+        TargetWrites writes = new TargetWrites(targetIndex, transform, options.preserveVersions());
         this.backfillEngine = new BackfillEngine(
             backfillLog,
             backfillWriter,
             shardHandle,
-            targetIndex,
-            transform,
+            writes,
             () -> clusterSettings.get(AoscSettings.BACKFILL_READ_PAGE_SIZE),
             this::onBackfillStarted,
             this::onBackfillProgress
@@ -166,8 +167,7 @@ public class ShardMigrationWorker implements Closeable {
             replayLog,
             replayWriter,
             shardHandle,
-            targetIndex,
-            transform,
+            writes,
             deleteOperationRouter,
             (from, target) -> onTranslogStarted(replayMetrics, from, target),
             (applied, skipped, last, target, round) -> onTranslogProgress(replayMetrics, applied, skipped, last, target, round),
@@ -177,8 +177,7 @@ public class ShardMigrationWorker implements Closeable {
             convergenceLog,
             convergenceWriter,
             shardHandle,
-            targetIndex,
-            transform,
+            writes,
             deleteOperationRouter,
             (from, target) -> onTranslogStarted(convergenceMetrics, from, target),
             (applied, skipped, last, target, round) -> onTranslogProgress(convergenceMetrics, applied, skipped, last, target, round),
@@ -188,8 +187,7 @@ public class ShardMigrationWorker implements Closeable {
             catchUpLog,
             catchUpWriter,
             shardHandle,
-            targetIndex,
-            transform,
+            writes,
             deleteOperationRouter,
             (from, target) -> onTranslogStarted(catchingUpMetrics, from, target),
             (applied, skipped, last, target, round) -> onTranslogProgress(catchingUpMetrics, applied, skipped, last, target, round),
@@ -374,7 +372,7 @@ public class ShardMigrationWorker implements Closeable {
             return CompletableFuture.completedFuture(ShardPhase.BACKFILLING);
         }
         long gcp = shardHandle.getGlobalCheckpoint();
-        return leaseManager.acquire(gcp).thenApply(v -> {
+        return leaseManager.acquire(options.preserveVersions() ? 0 : gcp).thenApply(v -> {
             backfillCutoffSeqNo = gcp;
             currentMeta.set(MigrationMetadata.builder().put(MigrationMetadata.ACTIVE_LEASE, leaseManager.leaseId()).build());
             logger.info("Lease acquired, backfillCutoffSeqNo={}", backfillCutoffSeqNo);
@@ -384,7 +382,16 @@ public class ShardMigrationWorker implements Closeable {
 
     private CompletableFuture<ShardPhase> onBackfilling(AwaitableStateMachine.Context<ShardPhase> ctx) {
         // Phase entry logged by SM transition record
-        return backfillEngine.start().thenApply(result -> {
+        return backfillEngine.start(
+            backfillCutoffSeqNo,
+            deleteOperationRouter,
+            Boolean.TRUE.equals(options.getAllowIncompleteDeleteHistory())
+        ).thenApply(result -> {
+            if (options.preserveVersions()) {
+                currentMeta.updateAndGet(
+                    m -> m.toBuilder().put(MigrationMetadata.DELETE_HISTORY_COMPLETE, backfillEngine.deleteHistoryComplete()).build()
+                );
+            }
             backfillMetrics.updateAndGet(
                 m -> m.toBuilder()
                     .status(ShardProgressDocument.PhaseStatus.COMPLETED)

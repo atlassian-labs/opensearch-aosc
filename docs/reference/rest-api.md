@@ -34,6 +34,8 @@ POST /_plugins/_aosc/{index}/_start
 
 | Field | Default | Description |
 |-------|---------|-------------|
+| `version_type` | `internal` | Use `external_gte` to copy source document versions and scan for pre-checkpoint deletes. Requires a fresh target. See [External versions](../concepts/correctness-model#external-versions). |
+| `allow_incomplete_delete_history` | `false` | Only enable with `external_gte` if clients independently protect against late deliveries for missing deletes. Allows gaps in pre-checkpoint history only. |
 | `convergence_threshold_per_shard` | cluster default, currently `500` | Remaining ops threshold before a shard is considered converged. |
 | `max_convergence_rounds_per_shard` | cluster default, currently `1000` | Replay/convergence round limit. |
 | `doc_count_tolerance` | `0` | Accepted source/target document count difference at cutover. |
@@ -80,6 +82,19 @@ Response:
   "accepted": true
 }
 ```
+
+### Preserve application versions
+
+```http
+POST /_plugins/_aosc/versions-v1/_start
+{
+  "target_index": "versions-v2",
+  "alias": "versions",
+  "options": { "version_type": "external_gte" }
+}
+```
+
+Check `_status` for the resolved `options.version_type` and terminal phase. After successful backfill, `shards.<id>.meta.delete_history_complete` is the string `"true"` or `"false"` for this mode. It records whether the pre-checkpoint scan saw every sequence number. Missing metadata gives no assurance. AOSC can accept a start request and later fail during backfill if history is incomplete.
 
 ## Get Migration Status
 

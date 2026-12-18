@@ -7,8 +7,6 @@
  */
 package com.atlassian.opensearch.aosc.service.worker;
 
-import com.atlassian.opensearch.aosc.compat.TranslogDeleteOp;
-import com.atlassian.opensearch.aosc.model.DeletedDoc;
 import com.atlassian.opensearch.aosc.model.IndexDoc;
 import com.atlassian.opensearch.aosc.service.bulk.BulkWriter;
 import com.atlassian.opensearch.aosc.service.bulk.ThreadSafeDocSource;
@@ -21,15 +19,12 @@ import com.atlassian.opensearch.aosc.utils.LC;
 import com.atlassian.opensearch.aosc.utils.ShardHandle;
 
 import org.opensearch.action.DocWriteRequest;
-import org.opensearch.action.delete.DeleteRequest;
-import org.opensearch.action.index.IndexRequest;
 import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.index.translog.Translog;
 import org.opensearch.threadpool.ThreadPool;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -88,8 +83,7 @@ public class TranslogReplayEngine {
 
     private final BulkWriter bulkWriter;
     private final ShardHandle shardHandle;
-    private final String targetIndex;
-    private final TransformFunction transform;
+    private final TargetWrites writes;
     private final DeleteOperationRouter deleteOperationRouter;
     private final StartCallback startCallback;
     private final ProgressCallback progressCallback;
@@ -116,11 +110,32 @@ public class TranslogReplayEngine {
         ProgressCallback progressCallback,
         ThreadPool threadPool
     ) {
+        this(
+            logger,
+            bulkWriter,
+            shardHandle,
+            new TargetWrites(targetIndex, transform, false),
+            deleteOperationRouter,
+            startCallback,
+            progressCallback,
+            threadPool
+        );
+    }
+
+    TranslogReplayEngine(
+        AoscLogger logger,
+        BulkWriter bulkWriter,
+        ShardHandle shardHandle,
+        TargetWrites writes,
+        DeleteOperationRouter deleteOperationRouter,
+        StartCallback startCallback,
+        ProgressCallback progressCallback,
+        ThreadPool threadPool
+    ) {
         this.logger = Objects.requireNonNull(logger, "logger").forClass(TranslogReplayEngine.class);
         this.bulkWriter = Objects.requireNonNull(bulkWriter, "bulkWriter");
         this.shardHandle = Objects.requireNonNull(shardHandle, "shardHandle");
-        this.targetIndex = Objects.requireNonNull(targetIndex, "targetIndex");
-        this.transform = Objects.requireNonNull(transform, "transform");
+        this.writes = Objects.requireNonNull(writes, "writes");
         this.deleteOperationRouter = Objects.requireNonNull(deleteOperationRouter, "deleteOperationRouter");
         this.startCallback = startCallback;
         this.progressCallback = progressCallback;
@@ -430,7 +445,7 @@ public class TranslogReplayEngine {
                             buildIndexWriteOp((Translog.Index) op);
                             return true;
                         case DELETE:
-                            buildDeleteWriteOps(new TranslogDeleteOp((Translog.Delete) op));
+                            enqueueForSourceOp(writes.delete((Translog.Delete) op, deleteOperationRouter), op.seqNo());
                             return true;
                         case NO_OP:
                             buildSkippedWriteOp(op);
@@ -456,30 +471,12 @@ public class TranslogReplayEngine {
         private void buildIndexWriteOp(Translog.Index indexOp) {
             Map<String, Object> sourceMap = XContentHelper.convertToMap(indexOp.source(), true).v2();
 
-            List<IndexDoc> outputs = transform.apply(new IndexDoc(indexOp.id(), indexOp.routing(), sourceMap, shardHandle.shardNum()));
-
-            List<DocWriteRequest<?>> requests = new ArrayList<>(outputs.size());
-            for (IndexDoc out : outputs) {
-                IndexRequest req = new IndexRequest(targetIndex).id(out.id()).source(out.source());
-                if (out.routing() != null) req.routing(out.routing());
-                requests.add(req);
-            }
-            enqueueForSourceOp(requests, indexOp.seqNo());
+            IndexDoc input = new IndexDoc(indexOp.id(), indexOp.routing(), sourceMap, shardHandle.shardNum());
+            enqueueForSourceOp(writes.index(input, indexOp.version()), indexOp.seqNo());
         }
 
         private void buildSkippedWriteOp(Translog.Operation op) {
             queue.add(WriteOp.skipped(new ReplayBatchMetrics(0, 1, op.seqNo())));
-        }
-
-        /** Routes the delete, transforms each routed delete, and sends every output as is. */
-        private void buildDeleteWriteOps(TranslogDeleteOp delete) {
-            List<DocWriteRequest<?>> requests = new ArrayList<>();
-            for (DeletedDoc candidate : deleteOperationRouter.route(delete)) {
-                for (DeletedDoc out : transform.applyDelete(candidate)) {
-                    requests.add(new DeleteRequest(targetIndex, out.id()).routing(out.routing()));
-                }
-            }
-            enqueueForSourceOp(requests, delete.seqNo());
         }
 
         /** Queues all writes for one source op with per-source-op accounting (see {@link ReplayBatchMetrics}). */

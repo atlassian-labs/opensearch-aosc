@@ -104,6 +104,68 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
     @JsonProperty("wait_for_signals")
     private List<SignalWait> waitForSignals;
 
+    /** Absent on legacy requests, cluster state and migration documents. */
+    @JsonProperty("version_type")
+    private String versionType;
+
+    @JsonProperty("allow_incomplete_delete_history")
+    private Boolean allowIncompleteDeleteHistory;
+
+    public boolean preserveVersions() {
+        return "external_gte".equals(versionType);
+    }
+
+    /** Retain the pre-versioning constructor for callers compiled against earlier plugin builds. */
+    public MigrationRequestOptions(
+        Integer convergenceThresholdPerShard,
+        Integer maxConvergenceRoundsPerShard,
+        Integer docCountTolerance,
+        Map<String, Object> validationQuery,
+        Boolean acceptDataLossIfCustomRoutingIsUsed,
+        Map<String, String> transientTargetSettings,
+        Integer targetReadyTimeoutSeconds,
+        Boolean removeSourceWriteBlockOnSuccess
+    ) {
+        this(
+            convergenceThresholdPerShard,
+            maxConvergenceRoundsPerShard,
+            docCountTolerance,
+            validationQuery,
+            acceptDataLossIfCustomRoutingIsUsed,
+            transientTargetSettings,
+            targetReadyTimeoutSeconds,
+            removeSourceWriteBlockOnSuccess,
+            null
+        );
+    }
+
+    /** Retain the constructor that accepts coordinator signal waits. */
+    public MigrationRequestOptions(
+        Integer convergenceThresholdPerShard,
+        Integer maxConvergenceRoundsPerShard,
+        Integer docCountTolerance,
+        Map<String, Object> validationQuery,
+        Boolean acceptDataLossIfCustomRoutingIsUsed,
+        Map<String, String> transientTargetSettings,
+        Integer targetReadyTimeoutSeconds,
+        Boolean removeSourceWriteBlockOnSuccess,
+        List<SignalWait> waitForSignals
+    ) {
+        this(
+            convergenceThresholdPerShard,
+            maxConvergenceRoundsPerShard,
+            docCountTolerance,
+            validationQuery,
+            acceptDataLossIfCustomRoutingIsUsed,
+            transientTargetSettings,
+            targetReadyTimeoutSeconds,
+            removeSourceWriteBlockOnSuccess,
+            waitForSignals,
+            null,
+            null
+        );
+    }
+
     /** Resolves {@link #waitForSignals} with its default — no waits when unset. */
     public List<SignalWait> signalWaits() {
         return waitForSignals == null ? List.of() : waitForSignals;
@@ -166,6 +228,8 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             options.transientTargetSettings = this.transientTargetSettings;
             options.targetReadyTimeoutSeconds = this.targetReadyTimeoutSeconds;
             options.removeSourceWriteBlockOnSuccess = this.removeSourceWriteBlockOnSuccess;
+            options.versionType = this.versionType;
+            options.allowIncompleteDeleteHistory = this.allowIncompleteDeleteHistory;
             options.waitForSignals = this.waitForSignals;
             return options;
         }
@@ -191,6 +255,10 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
         merged.removeSourceWriteBlockOnSuccess = requestOptions.removeSourceWriteBlockOnSuccess != null
             ? requestOptions.removeSourceWriteBlockOnSuccess
             : this.removeSourceWriteBlockOnSuccess;
+        merged.versionType = requestOptions.versionType != null ? requestOptions.versionType : this.versionType;
+        merged.allowIncompleteDeleteHistory = requestOptions.allowIncompleteDeleteHistory != null
+            ? requestOptions.allowIncompleteDeleteHistory
+            : this.allowIncompleteDeleteHistory;
         merged.waitForSignals = requestOptions.waitForSignals != null ? requestOptions.waitForSignals : this.waitForSignals;
         return merged;
     }
@@ -215,6 +283,12 @@ public class MigrationRequestOptions implements JacksonWriteable, JacksonToXCont
             targetReadyTimeoutSeconds == null ? null : targetReadyTimeoutSeconds + "s",
             ex
         );
+        if (versionType != null && !"internal".equals(versionType) && !preserveVersions()) {
+            ex = ValidateActions.addValidationError("version_type must be internal or external_gte", ex);
+        }
+        if (Boolean.TRUE.equals(allowIncompleteDeleteHistory) && !preserveVersions()) {
+            ex = ValidateActions.addValidationError("allow_incomplete_delete_history requires version_type=external_gte", ex);
+        }
         if (docCountTolerance != null && docCountTolerance < 0) {
             ex = ValidateActions.addValidationError("doc_count_tolerance must be >= 0, got " + docCountTolerance, ex);
         }

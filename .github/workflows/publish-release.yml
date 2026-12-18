@@ -80,15 +80,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.metadata.outputs.sha }}
-      - uses: actions/setup-java@v5
+      - uses: ./.github/actions/gradle-setup
         with:
-          distribution: temurin
           java-version: ${{ matrix.build_java_version }}
-          cache: gradle
-      - name: Select Gradle for the OpenSearch version
-        run: ./scripts/set-gradle.sh "${{ matrix.opensearch_version }}"
-      - name: Pre-fetch Gradle
-        run: ./scripts/ensure-gradle.sh
+          opensearch-version: ${{ matrix.opensearch_version }}
       - name: Build per-minor zip
         env:
           OS_VERSION: ${{ matrix.opensearch_version }}
@@ -127,20 +122,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.metadata.outputs.sha }}
-      - uses: actions/setup-java@v5
+      - uses: ./.github/actions/gradle-setup
         with:
-          distribution: temurin
           java-version: ${{ matrix.build_java_version }}
-          cache: gradle
+          opensearch-version: ${{ matrix.opensearch_version }}
       - uses: actions/download-artifact@v8
         with:
           pattern: relzip-*
           path: dist
           merge-multiple: true
-      - name: Select Gradle for the OpenSearch version
-        run: ./scripts/set-gradle.sh "${{ matrix.opensearch_version }}"
-      - name: Pre-fetch Gradle
-        run: ./scripts/ensure-gradle.sh
       - name: Smoke the published zip on the patch container
         env:
           BUILD_VERSION: ${{ matrix.opensearch_version }}

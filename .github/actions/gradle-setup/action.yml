@@ -1,0 +1,67 @@
+name: Gradle setup
+description: >
+  Install the JDK, select and pre-fetch the Gradle distribution for an OpenSearch version, restore
+  the Gradle caches, and route Maven Central downloads through its mirror.
+
+inputs:
+  java-version:
+    description: JDK version to build with
+    required: true
+  opensearch-version:
+    description: OpenSearch version the build targets
+    required: true
+
+outputs:
+  wrapper-cache-key:
+    description: Cache key for the Gradle distribution
+    value: ${{ steps.wrapper-cache.outputs.cache-primary-key }}
+  wrapper-cache-hit:
+    description: "'true' when the Gradle distribution was restored from an exact key match"
+    value: ${{ steps.wrapper-cache.outputs.cache-hit }}
+  dependency-cache-key:
+    description: Cache key for the dependencies of this OpenSearch version
+    value: ${{ steps.dependency-cache.outputs.cache-primary-key }}
+  dependency-cache-hit:
+    description: "'true' when the dependencies were restored from an exact key match"
+    value: ${{ steps.dependency-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+    - name: Select Gradle for the OpenSearch version
+      shell: bash
+      env:
+        OPENSEARCH_VERSION: ${{ inputs.opensearch-version }}
+      run: ./scripts/set-gradle.sh "${OPENSEARCH_VERSION}"
+    # Keyed on the wrapper properties that set-gradle.sh just rewrote: one entry per Gradle version.
+    - name: Restore the Gradle distribution
+      id: wrapper-cache
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.gradle/wrapper/dists
+        key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
+    # One entry per OpenSearch version: each version resolves its own build-tools, OpenSearch and
+    # plugin artifacts, so a key shared across the matrix would hold only one version's files.
+    - name: Restore dependencies
+      id: dependency-cache
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          !~/.gradle/caches/modules-2/modules-2.lock
+          !~/.gradle/caches/modules-2/gc.properties
+        key: gradle-deps-${{ runner.os }}-os${{ inputs.opensearch-version }}-${{ hashFiles('**/*.gradle', 'gradle.properties', 'release/*.properties') }}
+        restore-keys: |
+          gradle-deps-${{ runner.os }}-os${{ inputs.opensearch-version }}-
+    - name: Pre-fetch Gradle
+      shell: bash
+      run: ./scripts/ensure-gradle.sh
+    - name: Resolve Maven Central artifacts from its mirror
+      shell: bash
+      run: |
+        mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+        cp gradle/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/"

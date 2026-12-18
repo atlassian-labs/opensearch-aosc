@@ -90,15 +90,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-java@v5
+      - id: gradle-setup
+        uses: ./.github/actions/gradle-setup
         with:
-          distribution: temurin
           java-version: ${{ matrix.build_java_version }}
-          cache: gradle
-      - name: Select Gradle for the OpenSearch version
-        run: ./scripts/set-gradle.sh "${{ matrix.opensearch_version }}"
-      - name: Pre-fetch Gradle
-        run: ./scripts/ensure-gradle.sh
+          opensearch-version: ${{ matrix.opensearch_version }}
       - name: Run ${{ matrix.label }}
         env:
           OPENSEARCH_VERSION: ${{ matrix.opensearch_version }}
@@ -111,6 +107,23 @@ jobs:
             args+=("${extra_args[@]}")
           fi
           ./scripts/gradle-with-retry.sh ./gradlew --no-daemon --continue "${args[@]}" "${GRADLE_TASK}"
+      # Caches are written by one job per OpenSearch version, on develop only: a cache saved from a
+      # pull request is visible to that pull request alone and would only use up the cache quota.
+      - name: Save the Gradle distribution
+        if: ${{ github.ref == 'refs/heads/develop' && matrix.gradle_task == 'fastCheck' && steps.gradle-setup.outputs.wrapper-cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: ${{ steps.gradle-setup.outputs.wrapper-cache-key }}
+      - name: Save dependencies
+        if: ${{ github.ref == 'refs/heads/develop' && matrix.gradle_task == 'fastCheck' && steps.gradle-setup.outputs.dependency-cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/modules-2.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: ${{ steps.gradle-setup.outputs.dependency-cache-key }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

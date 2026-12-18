@@ -1,0 +1,58 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Gradle init script: resolve Maven Central artifacts from Google's Maven Central mirror.
+ *
+ * Maven Central rate-limits high-volume sources, and hosted CI runners share outbound addresses,
+ * so a CI job can be answered with HTTP 429 for traffic that is not its own. This script rewrites
+ * every Maven Central repository to the mirror and keeps Maven Central itself as the last
+ * repository, so it is asked only for what no other repository has (the mirror lags Maven Central
+ * by about a day).
+ *
+ * CI installs this into ~/.gradle/init.d (see .github/actions/gradle-setup). To use it locally:
+ *   ./gradlew --init-script gradle/maven-central-mirror.init.gradle ...
+ */
+
+def centralUrl = ~/^https:\/\/(repo\.maven\.apache\.org|repo1\.maven\.org)\/maven2\/?$/
+def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def fallbackName = 'MavenCentralFallback'
+
+def mirrorCentral = { RepositoryHandler repositories ->
+    def mirrored = false
+    // all (not configureEach): the action below adds and moves a repository.
+    repositories.all { repository ->
+        if (repository.name == fallbackName) {
+            return
+        }
+        if (repository instanceof MavenArtifactRepository && repository.url.toString() ==~ centralUrl) {
+            // Rewritten in place so the declared repository order is kept.
+            repository.url = mirrorUrl
+            mirrored = true
+        }
+        if (!mirrored) {
+            return
+        }
+        def fallback = repositories.findByName(fallbackName)
+        if (fallback == null) {
+            repositories.maven {
+                name = fallbackName
+                url = 'https://repo.maven.apache.org/maven2/'
+            }
+        } else if (!repositories.last().is(fallback)) {
+            // A repository was declared after the fallback; move the fallback back to the end.
+            repositories.remove(fallback)
+            repositories.add(fallback)
+        }
+    }
+}
+
+beforeSettings { settings ->
+    mirrorCentral(settings.buildscript.repositories)
+    mirrorCentral(settings.pluginManagement.repositories)
+    mirrorCentral(settings.dependencyResolutionManagement.repositories)
+}
+
+allprojects { project ->
+    mirrorCentral(project.buildscript.repositories)
+    mirrorCentral(project.repositories)
+}

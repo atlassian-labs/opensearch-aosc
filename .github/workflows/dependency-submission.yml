@@ -1,0 +1,48 @@
+name: Dependency submission
+
+# Submits the resolved Gradle dependency graph to GitHub so Dependabot alerts cover the
+# dependencies AOSC actually bundles. The build requires an explicit -PopensearchVersion and the
+# two lines resolve different dependencies, so each line submits its own snapshot for its
+# primary_version. This replaces GitHub's automatic dependency submission, which cannot pass a
+# version and must stay disabled in the repository settings.
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-submission-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  submit:
+    name: Submit ${{ matrix.os_line }} dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Required by the Dependency Submission API.
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os_line: [os2, os3]
+    steps:
+      - uses: actions/checkout@v6
+      - id: line
+        name: Read the line's primary version
+        run: ./scripts/ci-metadata.py "${{ matrix.os_line }}" --github-output
+      - uses: ./.github/actions/gradle-setup
+        with:
+          java-version: ${{ steps.line.outputs.build_java_version }}
+          opensearch-version: ${{ steps.line.outputs.primary_version }}
+      # The matrix value is part of the snapshot's identity, so the two lines do not overwrite
+      # each other. gradle-setup already restores the Gradle caches.
+      - name: Generate and submit the dependency graph
+        uses: gradle/actions/dependency-submission@v6
+        with:
+          additional-arguments: -PopensearchVersion=${{ steps.line.outputs.primary_version }}
+          cache-disabled: true

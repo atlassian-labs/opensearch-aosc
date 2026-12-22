@@ -9,7 +9,7 @@ on:
         default: os3
         type: string
       tier:
-        description: Test tier — fast (fastCheck + yamlRestTest) or full (all suites)
+        description: Version coverage — fast (boundary patches) or full (every patch)
         required: false
         default: full
         type: string
@@ -38,13 +38,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       validation_matrix_json: ${{ steps.matrix.outputs.validation_matrix_json }}
+      docs_only: ${{ steps.matrix.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
+          # Include the parents of GitHub's test merge for the PR diff.
+          fetch-depth: 2
       - id: matrix
         env:
           VALIDATION_TIER: ${{ inputs.tier }}
+          PR_BASE_SHA: ${{ github.event_name == 'pull_request' && inputs.include_docs && inputs.ref == '' && github.event.pull_request.base.sha || '' }}
         run: ./scripts/ci-metadata.py "${{ inputs.os_line }}" --github-output
 
   compat-drift:
@@ -80,10 +84,12 @@ jobs:
   gradle:
     name: ${{ matrix.label }} (OpenSearch ${{ matrix.opensearch_version }})
     needs: metadata
+    if: needs.metadata.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include: ${{ fromJSON(needs.metadata.outputs.validation_matrix_json) }}
     steps:
@@ -145,6 +151,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check reusable validation result
+        env:
+          DOCS_ONLY: ${{ needs.metadata.outputs.docs_only }}
+          GRADLE_RESULT: ${{ needs.gradle.result }}
         run: |
           if [[ "${{ needs.metadata.result }}" != "success" ]]; then
             echo "Validation metadata failed: ${{ needs.metadata.result }}" >&2
@@ -158,7 +167,9 @@ jobs:
             echo "Docs validation failed: ${{ needs.docs.result }}" >&2
             exit 1
           fi
-          if [[ "${{ needs.gradle.result }}" != "success" ]]; then
-            echo "Gradle validation failed: ${{ needs.gradle.result }}" >&2
+          if [[ "$DOCS_ONLY" == "true" && "$GRADLE_RESULT" == "skipped" ]]; then
+            echo "Gradle validation skipped for a docs-only pull request."
+          elif [[ "$GRADLE_RESULT" != "success" ]]; then
+            echo "Gradle validation failed: $GRADLE_RESULT" >&2
             exit 1
           fi

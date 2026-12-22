@@ -243,6 +243,13 @@ sourceSets.configureEach { ss ->
     }
 }
 
+// The OpenSearch publishing plugin realizes Spotless tasks during configuration.
+// Standalone test jobs should not need an Eclipse download to start.
+def requestedTasks = gradle.startParameter.taskNames
+def standaloneTest = requestedTasks.size() == 1 && requestedTasks[0].tokenize(':').last() in [
+    'itTest', 'yamlRestTest', 'smokeTest2Nodes', 'smokeTestDedicatedCM', 'smokeTestDocker', 'scaleTest'
+]
+
 spotless {
     java {
         target 'src/*/java/**/*.java',
@@ -274,7 +281,9 @@ spotless {
             '\\#'
         )
 
-        eclipse().configFile rootProject.file('gradle/formatterConfig.xml')
+        if (!standaloneTest) {
+            eclipse().configFile rootProject.file('gradle/formatterConfig.xml')
+        }
         trimTrailingWhitespace()
         endWithNewline()
 

@@ -164,6 +164,29 @@ def lines_for(line):
     return LINES if line == "all" else (line,)
 
 
+def docs_only_pr(base_sha):
+    """Only skip Gradle for a non-empty PR diff against the expected base."""
+    if not base_sha:
+        return False
+    try:
+        parent = subprocess.check_output(["git", "rev-parse", "HEAD^1"], cwd=ROOT, text=True).strip()
+        if parent != base_sha:
+            return False
+        # Count both sides of renames and keep unusual filenames intact.
+        diff = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD", "--"], cwd=ROOT
+        )
+    except (OSError, subprocess.CalledProcessError):
+        print("Could not determine PR changes, running Gradle.", file=sys.stderr)
+        return False
+
+    # The root npm package is exclusively for the VitePress site.
+    return bool(diff) and all(
+        path.startswith(b"docs/") or path in (b"package.json", b"package-lock.json")
+        for path in diff.rstrip(b"\0").split(b"\0")
+    )
+
+
 def validation_matrix(line, tier):
     out = []
     for ln in lines_for(line):
@@ -264,6 +287,8 @@ def main():
             lines.append("build_versions_json=" + json.dumps(csv(meta["build_versions"])))
             lines.append("test_versions_json=" + json.dumps(csv(meta["test_versions"])))
         lines.append("validation_matrix_json=" + json.dumps(validation_matrix(line, tier)))
+        docs_only = tier == "fast" and docs_only_pr(os.environ.get("PR_BASE_SHA"))
+        lines.append("docs_only=" + json.dumps(docs_only))
         text = "\n".join(lines) + "\n"
         gh_output = os.environ.get("GITHUB_OUTPUT")
         if gh_output:

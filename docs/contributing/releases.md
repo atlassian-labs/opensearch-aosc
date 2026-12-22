@@ -121,8 +121,6 @@ The workflow files are split by the reason a workflow runs:
 | Publish Release | `.github/workflows/publish-release.yml` | Manual dispatch (`bump` input) | Publishes the `v<version>` GitHub release and `/<version>/` docs |
 | Components | `.github/workflows/components.yml` | Reusable workflow only | No |
 
-Each validation matrix runs up to four Gradle jobs at a time. Pull requests skip Gradle only if every changed file is under `docs/` or is one of the two root files used by VitePress (`package.json` and `package-lock.json`). The docs build, compatibility drift check, and required `Full CI` check still run. If the diff is unavailable or includes other files, the normal PR matrix runs. Pushes to `develop` and releases always validate every supported patch.
-
 `components.yml` builds a matrix over both lines' minors (each row carries `opensearch_version`, `java_version`, and an unqualified Gradle task run with `-PopensearchVersion`). A `tier` input (`fast` | `full`) controls breadth. Full validation runs these suites as separate jobs so a failure identifies the exact minor and suite:
 
 - fast checks

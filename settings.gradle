@@ -12,6 +12,14 @@ rootProject.name = 'opensearch-aosc'
 // version per invocation selects the source variant + JDK + descriptor. Set it per
 // invocation (-PopensearchVersion=3.6.0) or once in ~/.gradle/gradle.properties.
 def osv = providers.gradleProperty('opensearchVersion').orNull
+
+// GitHub's automatic dependency submission runs both 'help' and dependency
+// collection without -P. OpenSearch 3.6 is the last minor supported by the Gradle 8.7 wrapper.
+if (osv == null && providers.environmentVariable('GITHUB_EVENT_NAME').orNull == 'dynamic' &&
+    providers.environmentVariable('GITHUB_JOB').orNull == 'submit-gradle') {
+    osv = '3.6.0'
+}
+
 if (!osv) {
     throw new GradleException(
         "opensearchVersion is required.\n" +

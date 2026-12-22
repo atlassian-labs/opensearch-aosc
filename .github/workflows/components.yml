@@ -9,7 +9,7 @@ on:
         default: os3
         type: string
       tier:
-        description: Version coverage — fast (boundary patches) or full (every patch)
+        description: Test tier — fast (fastCheck + yamlRestTest) or full (all suites)
         required: false
         default: full
         type: string

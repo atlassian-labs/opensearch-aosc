@@ -36,6 +36,20 @@ import java.util.Map;
  */
 public class AoscMigrationsClusterStateTests extends OpenSearchTestCase {
 
+    public void testWorkerVersionPolicySurvivesClusterStateAndLegacyEntries() throws IOException {
+        Entry entry = sampleEntry("ext").toBuilder()
+            .options(new MigrationRequestOptions().setVersionType("external_gte").setAllowIncompleteDeleteHistory(true))
+            .build();
+        BytesStreamOutput out = new BytesStreamOutput();
+        entry.writeTo(out);
+        Entry restored = new Entry(out.bytes().streamInput());
+        assertTrue(restored.options().preserveVersions());
+        assertTrue(restored.options().getAllowIncompleteDeleteHistory());
+        BytesStreamOutput legacy = new BytesStreamOutput();
+        JacksonHelper.writeTo(Map.of("options", Map.of("doc_count_tolerance", 0)), legacy);
+        assertFalse(new Entry(legacy.bytes().streamInput()).options().preserveVersions());
+    }
+
     // ---- Helpers ----
 
     private ShardMigrationClusterState sampleShard(ShardPhase phase) {

@@ -16,6 +16,7 @@ import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.MappingMetadata;
 import org.opensearch.cluster.routing.IndexRoutingTable;
+import org.opensearch.index.IndexSettings;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +33,17 @@ public final class IndexPreconditionsValidator implements MigrationStartValidato
             ctx.request().getAlias(),
             ctx.deleteRoutingStrategy()
         );
+        var options = ctx.request().getOptions();
+        if (options != null && options.preserveVersions()) {
+            var gcDeletes = IndexSettings.INDEX_GC_DELETES_SETTING;
+            long targetMillis = gcDeletes.get(ctx.targetMeta().getSettings()).millis();
+            if (targetMillis <= 0 || targetMillis < gcDeletes.get(ctx.sourceMeta().getSettings()).millis()) {
+                throw new IllegalArgumentException("external_gte requires positive target index.gc_deletes at least as long as the source");
+            }
+            if (options.getTransientTargetSettings() != null && options.getTransientTargetSettings().containsKey(gcDeletes.getKey())) {
+                throw new IllegalArgumentException("external_gte cannot override index.gc_deletes in transient_target_settings");
+            }
+        }
         if (!errors.isEmpty()) {
             throw new IllegalStateException("Migration precondition check failed: " + String.join("; ", errors));
         }

@@ -32,6 +32,7 @@ import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
+import org.opensearch.index.VersionType;
 import org.opensearch.index.shard.IndexShard;
 import org.opensearch.index.translog.Translog;
 import org.opensearch.test.OpenSearchTestCase;
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -543,6 +545,63 @@ public class TranslogReplayEngineTests extends OpenSearchTestCase {
         createEngine(mockBulkHelper(), shard, capturing, legacyDeleteRouter(), 500, null).replayRange(10, 10).get(5, TimeUnit.SECONDS);
 
         assertEquals(3, seen.get(0).sourceShardId());
+    }
+
+    public void testExternalVersionGuards() {
+        IndexDoc input = new IndexDoc("doc", "route", Map.of(), 0);
+        TargetWrites writes = new TargetWrites("target", IdentityTransformFunction.INSTANCE, true);
+        expectThrows(IllegalStateException.class, () -> writes.index(input, -1));
+        TransformFunction rename = doc -> List.of(new IndexDoc("new", "route", doc.source(), 0));
+        TransformFunction reroute = doc -> List.of(new IndexDoc(doc.id(), "new-route", doc.source(), 0));
+        expectThrows(IllegalStateException.class, () -> TargetWrites.requireStableIdentity(rename).apply(input));
+        expectThrows(IllegalStateException.class, () -> TargetWrites.requireStableIdentity(reroute).apply(input));
+        assertEquals(List.of(input), TargetWrites.requireStableIdentity(IdentityTransformFunction.INSTANCE).apply(input));
+    }
+
+    public void testExternalFanOutUsesOperationVersionNotSequenceNumber() throws Exception {
+        IndexShard shard = mockShard();
+        Translog.Index index = new Translog.Index("doc", 200, 1, 8, "{}".getBytes(StandardCharsets.UTF_8), "src", -1);
+        Translog.Delete delete = new Translog.Delete("doc", 201, 1, 9);
+        when(shard.newChangesSnapshot("aosc-replay", 200, 201, true, true)).thenReturn(new ListSnapshot(List.of(index, delete)));
+        List<DocWriteRequest<?>> sent = new ArrayList<>();
+        TransformFunction transform = new TransformFunction() {
+            @Override
+            public List<IndexDoc> apply(IndexDoc doc) {
+                return List.of(new IndexDoc("new", "left", doc.source(), 0), new IndexDoc("new", "right", doc.source(), 0));
+            }
+
+            @Override
+            public List<DeletedDoc> applyDelete(DeletedDoc doc) {
+                return List.of(new DeletedDoc("new", doc.routing(), 0));
+            }
+        };
+        var router = new DeleteOperationRouter(
+            DeleteRoutingStrategy.SHARD_TOPOLOGY,
+            ShardRoutingMode.SPLIT_SHARD,
+            1,
+            new String[] { "left", "right" },
+            0
+        );
+        AoscLogger logger = AoscLogger.create(TranslogReplayEngine.class);
+        var engine = new TranslogReplayEngine(
+            logger,
+            createWriter(capturingBulkHelper(sent), 1),
+            new ShardHandle(logger, shard, threadPool),
+            new TargetWrites("target", transform, true),
+            router,
+            null,
+            null,
+            threadPool
+        );
+        assertEquals(201, engine.replayRange(200, 201).get(5, TimeUnit.SECONDS).lastProcessedSeqNo());
+        assertEquals(4, sent.size());
+        for (int i = 0; i < sent.size(); i++) {
+            DocWriteRequest<?> request = sent.get(i);
+            assertEquals("new", request.id());
+            assertEquals(i % 2 == 0 ? "left" : "right", request.routing());
+            assertEquals(i < 2 ? 8 : 9, request.version());
+            assertEquals(VersionType.EXTERNAL_GTE, request.versionType());
+        }
     }
 
     public void testFanOutDeleteAdvancesProgressOnlyAfterItsLastRequest() throws Exception {

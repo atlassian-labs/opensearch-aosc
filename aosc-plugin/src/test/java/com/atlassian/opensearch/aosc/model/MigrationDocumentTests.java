@@ -38,6 +38,7 @@ public class MigrationDocumentTests extends OpenSearchTestCase {
             .options(
                 new MigrationRequestOptions()
 
+                    .setVersionType("external_gte")
                     .setConvergenceThresholdPerShard(1000)
                     .setMaxConvergenceRoundsPerShard(0)
                     .setDocCountTolerance(0)
@@ -64,7 +65,7 @@ public class MigrationDocumentTests extends OpenSearchTestCase {
         assertEquals(original.alias(), rt.alias());
         assertEquals(original.phase(), rt.phase());
         assertEquals(original.transformScript(), rt.transformScript());
-        assertNotNull(rt.options());
+        assertTrue(rt.options().preserveVersions());
         assertEquals(original.shardRoutingMode(), rt.shardRoutingMode());
         assertEquals(DeleteRoutingStrategy.TRANSLOG_ROUTING, rt.deleteRoutingStrategy());
         assertEquals(original.startTimeMillis(), rt.startTimeMillis());

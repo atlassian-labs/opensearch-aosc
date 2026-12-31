@@ -15,7 +15,7 @@
   "license": "Apache-2.0",
   "devDependencies": {
     "markdown-it-mathjax3": "^4.3.2",
-    "mermaid": "^11.16.1",
+    "mermaid": "^13.0.0",
     "vitepress": "^1.6.4"
   }
 }
